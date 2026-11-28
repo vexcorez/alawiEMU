@@ -27,6 +27,7 @@ import {
   fetchCloudCheats,
   fetchCloudSaves,
   getCurrentSupabaseUser,
+  isSupabaseConfigured,
   pushCheatToSupabase,
   pushSaveToSupabase,
   uint8ArrayToBase64,
@@ -209,8 +210,14 @@ export async function syncRomToCloudVault(
   let cloudRom: CloudRomRecord | undefined;
   let lastError: string | undefined;
 
-  const remoteUser = await getCurrentSupabaseUser();
-  if (remoteUser) {
+  if (isSupabaseConfigured) {
+    const remoteUser = await getCurrentSupabaseUser();
+    if (!remoteUser) {
+      return {
+        ok: false,
+        error: 'Cloud Vault session expired on this device. Sign out and sign back in to sync ROMs.',
+      };
+    }
     const mirror = await uploadRomToRemoteBucket(remoteUser, {
       romHash: rom.romHash,
       title: rom.title,
@@ -223,11 +230,23 @@ export async function syncRomToCloudVault(
     if (mirror.ok) {
       synced = true;
       cloudRom = mirror.cloudRom;
+    } else {
+      lastError = mirror.error || 'Could not upload cartridge to Cloud Vault.';
     }
-  }
 
-  // Mirror to platform API when under serverless payload limit or when direct bucket was unavailable
-  if (getAuthToken() && (!synced || buffer.byteLength <= 4 * 1024 * 1024)) {
+    // Best-effort mirror to Express API for small ROMs only when remote Cloud Vault succeeded
+    if (synced && getAuthToken() && buffer.byteLength <= 4 * 1024 * 1024) {
+      await uploadCloudRomBinary({
+        romHash: rom.romHash,
+        title: rom.title,
+        filename: rom.filename,
+        systemId: rom.systemId,
+        regionHint: rom.regionHint,
+        deviceLabel,
+        buffer,
+      }).catch(() => {});
+    }
+  } else if (getAuthToken()) {
     const res = await uploadCloudRomBinary({
       romHash: rom.romHash,
       title: rom.title,
@@ -240,7 +259,7 @@ export async function syncRomToCloudVault(
     if (res.cloudRom) {
       synced = true;
       cloudRom = res.cloudRom;
-    } else if (!synced) {
+    } else {
       lastError = res.error;
     }
   }

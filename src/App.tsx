@@ -497,6 +497,7 @@ export default function App() {
 
       let lastImported: RomEntry | null = null;
       let lastSynced = false;
+      let lastSyncError: string | undefined;
       for (const file of list) {
         try {
           lastImported = await importRomFile(file);
@@ -508,6 +509,7 @@ export default function App() {
           setImportNotice(`Syncing "${lastImported.title}" to your private alawiEMU Cloud Vault...`);
           const syncRes = await syncRomToCloudVault(lastImported);
           lastSynced = syncRes.ok;
+          lastSyncError = syncRes.error;
           if (syncRes.ok) {
             lastImported = { ...lastImported, cloudSyncStatus: 'synced' };
           }
@@ -521,7 +523,7 @@ export default function App() {
         setImportNotice(
           lastSynced
             ? `Synced "${lastImported.title}" (${CONSOLE_SYSTEMS[lastImported.systemId].shortName}) to your private Cloud Vault.`
-            : `Loaded "${lastImported.title}" (${CONSOLE_SYSTEMS[lastImported.systemId].shortName}) locally.`
+            : `Loaded "${lastImported.title}" locally. ${lastSyncError || 'Cloud Vault sync pending.'}`
         );
         triggerCompanionReaction(
           'excited',
@@ -529,7 +531,7 @@ export default function App() {
             ? `${lastImported.title} synced to your private Cloud Vault!`
             : `${lastImported.title} added to your library!`
         );
-        window.setTimeout(() => setImportNotice(null), 4500);
+        window.setTimeout(() => setImportNotice(null), 5500);
         handleLaunchRom(lastImported);
       }
     },

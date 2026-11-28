@@ -281,14 +281,42 @@ async function provisionCloudAuthAndProfile(params: {
 }
 
 async function resolveEmailByRemoteUsername(username: string): Promise<string | null> {
-  const { url, serviceKey } = getCloudConfig();
-  if (!url || !serviceKey) return null;
-  const clean = username.trim().replace(/^@/, '').toLowerCase();
-  if (!/^[a-z0-9_-]{3,24}$/.test(clean)) return null;
+  const { url, anonKey, serviceKey } = getCloudConfig();
+  if (!url) return null;
+  const clean = username.trim().replace(/^@/, '');
+  if (clean.length < 2) return null;
+
+  // Path 1: SECURITY DEFINER RPC (works even without service role key)
+  if (anonKey) {
+    try {
+      const rpcRes = await fetch(`${url}/rest/v1/rpc/resolve_login_email`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+        },
+        body: JSON.stringify({ p_identifier: clean }),
+      });
+      if (rpcRes.ok) {
+        const resolved = (await rpcRes.json()) as string | null;
+        if (typeof resolved === 'string' && resolved.includes('@')) {
+          return resolved.trim().toLowerCase();
+        }
+      }
+    } catch {
+      // Fall through to service key lookup
+    }
+  }
+
+  // Path 2: Service role key lookup on public.profiles -> auth admin user
+  if (!serviceKey) return null;
+  const cleanHandle = clean.toLowerCase();
+  if (!/^[a-z0-9_-]{2,24}$/.test(cleanHandle)) return null;
 
   try {
     const profileRes = await fetch(
-      `${url}/rest/v1/profiles?username=ilike.${encodeURIComponent(clean)}&select=id&limit=1`,
+      `${url}/rest/v1/profiles?or=(username.ilike.${encodeURIComponent(cleanHandle)},username.ilike.${encodeURIComponent(cleanHandle)}_%25,display_name.ilike.${encodeURIComponent(cleanHandle)})&select=id&limit=1`,
       {
         headers: {
           apikey: serviceKey,
@@ -315,11 +343,48 @@ async function resolveEmailByRemoteUsername(username: string): Promise<string | 
   }
 }
 
+async function tryAutoConfirmExistingEmail(email: string): Promise<boolean> {
+  const { url, serviceKey } = getCloudConfig();
+  if (!url || !serviceKey) return false;
+  try {
+    const listRes = await fetch(
+      `${url}/auth/v1/admin/users?filter=${encodeURIComponent(email)}&per_page=10`,
+      {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      }
+    );
+    if (!listRes.ok) return false;
+    const payload = (await listRes.json()) as { users?: Array<{ id: string; email?: string }> };
+    const match = payload.users?.find((u) => u.email?.toLowerCase() === email.toLowerCase());
+    if (!match?.id) return false;
+
+    const patchRes = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(match.id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+      body: JSON.stringify({ email_confirm: true }),
+    });
+    return patchRes.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function tryVerifyExternalPasswordLogin(
   identifier: string,
   password: string,
   deviceLabel?: string
-): Promise<{ user: ReturnType<typeof upsertExternalAccount>['user']; token: string } | null> {
+): Promise<{
+  user?: ReturnType<typeof upsertExternalAccount>['user'];
+  token?: string;
+  error?: string;
+} | null> {
   const { url, anonKey, serviceKey } = getCloudConfig();
   if (!url || !anonKey || !url.startsWith('https://')) return null;
 
@@ -330,7 +395,7 @@ async function tryVerifyExternalPasswordLogin(
     email = resolved;
   }
 
-  try {
+  const attemptPasswordGrant = async () => {
     const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
       method: 'POST',
       headers: {
@@ -339,49 +404,75 @@ async function tryVerifyExternalPasswordLogin(
       },
       body: JSON.stringify({ email, password }),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
+    const body = (await res.json().catch(() => ({}))) as {
       access_token?: string;
+      error_description?: string;
+      msg?: string;
+      error_code?: string;
       user?: {
         id?: string;
         email?: string;
         user_metadata?: { display_name?: string; username?: string };
       };
     };
-    if (!data.user?.id || !data.user?.email) return null;
+    return { ok: res.ok, body };
+  };
+
+  try {
+    let grant = await attemptPasswordGrant();
+
+    // Auto-heal older accounts stuck in unconfirmed state if service role key is present
+    const errText = `${grant.body.error_code || ''} ${grant.body.error_description || ''} ${grant.body.msg || ''}`.toLowerCase();
+    if (!grant.ok && errText.includes('confirm')) {
+      const confirmed = await tryAutoConfirmExistingEmail(email);
+      if (confirmed) {
+        grant = await attemptPasswordGrant();
+      } else {
+        return {
+          error:
+            'Your account email has not been confirmed yet. Check your inbox or confirm it in your account settings.',
+        };
+      }
+    }
+
+    if (!grant.ok || !grant.body.user?.id || !grant.body.user?.email) return null;
+    const data = grant.body;
+    const user = data.user!;
+    const userId = user.id!;
+    const userEmail = user.email!;
 
     const tokenForProfile = data.access_token || serviceKey;
     const keyForProfile = data.access_token ? anonKey : serviceKey;
-    let profileRow = tokenForProfile
+    const profileRow = tokenForProfile
       ? await fetchRemoteProfileRow({
           url,
           apiKey: keyForProfile,
           bearerToken: tokenForProfile,
-          userId: data.user.id,
+          userId,
         })
       : null;
 
     const resolvedDisplayName =
       profileRow?.display_name ||
-      data.user.user_metadata?.display_name ||
-      data.user.email.split('@')[0] ||
+      user.user_metadata?.display_name ||
+      userEmail.split('@')[0] ||
       'Player';
-    const resolvedUsername = profileRow?.username || data.user.user_metadata?.username;
+    const resolvedUsername = profileRow?.username || user.user_metadata?.username;
 
     if (!profileRow && tokenForProfile) {
       await upsertRemoteProfileRow({
         url,
         apiKey: keyForProfile,
         bearerToken: tokenForProfile,
-        userId: data.user.id,
+        userId,
         displayName: resolvedDisplayName,
         username: resolvedUsername,
       });
     }
 
     return upsertExternalAccount({
-      externalId: data.user.id,
-      email: data.user.email,
+      externalId: userId,
+      email: userEmail,
       displayName: resolvedDisplayName,
       username: resolvedUsername,
       deviceLabel,
@@ -483,7 +574,7 @@ export function createApp(): express.Express {
 
     // Prioritize remote cloud auth verification so cross-device accounts always resolve their real UUID & profile
     const external = await tryVerifyExternalPasswordLogin(identifier, password, deviceLabel);
-    if (external) {
+    if (external?.user && external?.token) {
       res.json({ user: external.user, token: external.token });
       return;
     }
@@ -501,7 +592,9 @@ export function createApp(): express.Express {
       return;
     }
 
-    res.status(401).json({ error: result.error || 'Invalid email, username, or password.' });
+    res.status(401).json({
+      error: external?.error || result.error || 'Invalid email, username, or password.',
+    });
   });
 
   // Bridges an existing verified external auth token into the alawiEMU platform account store

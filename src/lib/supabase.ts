@@ -41,6 +41,8 @@ export function getSupabaseClient(): SupabaseClient | null {
 export async function getCurrentSupabaseUser(): Promise<User | null> {
   const client = getSupabaseClient();
   if (!client) return null;
+  const { data: sessionData } = await client.auth.getSession();
+  if (sessionData.session?.user) return sessionData.session.user;
   const { data } = await client.auth.getUser();
   return data.user ?? null;
 }
@@ -136,6 +138,32 @@ export async function ensureSupabaseProfile(
       )
       .then(() => {});
   }
+}
+
+export async function resolveCloudLoginEmail(identifier: string): Promise<string | null> {
+  const clean = identifier.trim();
+  if (!clean) return null;
+  if (clean.includes('@')) return clean.toLowerCase();
+
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  const { data, error } = await client.rpc('resolve_login_email', {
+    p_identifier: clean.replace(/^@/, ''),
+  });
+  if (error || typeof data !== 'string' || !data.includes('@')) return null;
+  return data.trim().toLowerCase();
+}
+
+export async function signInSupabaseWithIdentifier(
+  identifier: string,
+  password: string
+): Promise<{ user: User | null; accessToken: string | null; error: string | null }> {
+  const email = await resolveCloudLoginEmail(identifier);
+  if (!email) {
+    return { user: null, accessToken: null, error: 'Account not found.' };
+  }
+  return signInSupabase(email, password);
 }
 
 export async function signInSupabase(
@@ -408,20 +436,34 @@ export async function uploadRomToRemoteBucket(
     deviceLabel: string;
     buffer: ArrayBuffer;
   }
-): Promise<{ ok: boolean; cloudRom?: CloudRomRecord }> {
+): Promise<{ ok: boolean; cloudRom?: CloudRomRecord; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) return { ok: false };
+  if (!client) return { ok: false, error: 'Cloud Vault service is not configured.' };
   const safeHash = params.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
-  if (safeHash.length < 16) return { ok: false };
+  if (safeHash.length < 16) return { ok: false, error: 'Invalid cartridge fingerprint.' };
 
   const storagePath = `${user.id}/${safeHash}.bin`;
+  const fileBlob = new Blob([params.buffer], { type: 'application/octet-stream' });
   const { error: uploadErr } = await client.storage
     .from('rom-binaries')
-    .upload(storagePath, params.buffer, {
+    .upload(storagePath, fileBlob, {
       contentType: 'application/octet-stream',
       upsert: true,
     });
-  if (uploadErr) return { ok: false };
+
+  if (uploadErr) {
+    const rawMsg = (uploadErr.message || '').toLowerCase();
+    if (rawMsg.includes('size') || rawMsg.includes('large') || rawMsg.includes('413')) {
+      return { ok: false, error: 'Cartridge exceeds your Cloud Vault single-file size limit.' };
+    }
+    if (rawMsg.includes('bucket') || rawMsg.includes('not found')) {
+      return { ok: false, error: 'Cloud ROM storage bucket is not set up yet.' };
+    }
+    if (rawMsg.includes('policy') || rawMsg.includes('security') || rawMsg.includes('unauthorized')) {
+      return { ok: false, error: 'Cloud Vault permission denied. Sign out and sign back in.' };
+    }
+    return { ok: false, error: 'Could not upload cartridge binary to Cloud Vault.' };
+  }
 
   const uploadedAt = new Date().toISOString();
   const title = params.title.slice(0, 160);
@@ -429,24 +471,25 @@ export async function uploadRomToRemoteBucket(
   const regionHint = params.regionHint.slice(0, 40);
   const deviceLabel = params.deviceLabel.slice(0, 60);
 
-  await client
-    .from('cloud_rom_vault')
-    .upsert(
-      {
-        user_id: user.id,
-        rom_hash: safeHash,
-        title,
-        filename,
-        system_id: params.systemId,
-        file_size_bytes: params.buffer.byteLength,
-        region_hint: regionHint,
-        storage_path: storagePath,
-        device_label: deviceLabel,
-        uploaded_at: uploadedAt,
-      },
-      { onConflict: 'user_id,rom_hash' }
-    )
-    .then(() => {});
+  const { error: dbErr } = await client.from('cloud_rom_vault').upsert(
+    {
+      user_id: user.id,
+      rom_hash: safeHash,
+      title,
+      filename,
+      system_id: params.systemId,
+      file_size_bytes: params.buffer.byteLength,
+      region_hint: regionHint,
+      storage_path: storagePath,
+      device_label: deviceLabel,
+      uploaded_at: uploadedAt,
+    },
+    { onConflict: 'user_id,rom_hash' }
+  );
+
+  if (dbErr) {
+    return { ok: false, error: 'Could not index cartridge in Cloud Vault database.' };
+  }
 
   return {
     ok: true,

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { detectDeviceLabel } from '../lib/localDb';
 import {
+  bridgeExternalSession,
   loginPlatformAccount,
   signupPlatformAccount,
 } from '../lib/platformApi';
@@ -24,6 +25,7 @@ import type { PlatformUser } from '../lib/platformTypes';
 import {
   isSupabaseConfigured,
   signInSupabase,
+  signInSupabaseWithIdentifier,
   signUpSupabase,
 } from '../lib/supabase';
 import { DinoSprite } from './DinoSprite';
@@ -138,6 +140,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
         onAuthSuccess(res.user, res.newlyUnlocked);
         onNavigate('/library');
       } else {
+        if (isSupabaseConfigured) {
+          const directCloud = await signInSupabaseWithIdentifier(trimmedEmail, password).catch(() => ({
+            user: null,
+            accessToken: null,
+            error: null as string | null,
+          }));
+          if (directCloud.accessToken) {
+            const bridged = await bridgeExternalSession(directCloud.accessToken, deviceLabel);
+            if (bridged.user) {
+              onAuthSuccess(bridged.user);
+              onNavigate('/library');
+              return;
+            }
+          }
+        }
+
         const res = await loginPlatformAccount({
           identifier: trimmedEmail,
           password,
