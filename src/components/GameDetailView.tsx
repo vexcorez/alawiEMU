@@ -1,0 +1,444 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  FolderPlus,
+  Heart,
+  ImagePlus,
+  Play,
+  Share2,
+  Star,
+  Sword,
+  Trophy,
+} from 'lucide-react';
+import { formatByteSize, type SaveSlotRecord } from '../lib/emulatorLogic';
+import type { RomEntry } from '../lib/localDb';
+import type {
+  CompletionStatus,
+  GameMetadataRecord,
+  UserCollection,
+} from '../lib/platformTypes';
+import { formatDurationCompact } from '../lib/statsLogic';
+import { CONSOLE_SYSTEMS } from '../lib/systems';
+import { RevealBlock, TactileButton } from './MotionPrimitives';
+
+interface GameDetailViewProps {
+  rom: RomEntry;
+  metadata: GameMetadataRecord | null;
+  saves: SaveSlotRecord[];
+  collections: UserCollection[];
+  onSaveMetadata: (
+    patch: Partial<GameMetadataRecord> & { romHash: string; systemId: RomEntry['systemId']; title: string }
+  ) => Promise<void>;
+  onToggleCollection: (collectionId: string, romHash: string) => Promise<void>;
+  onLaunchRom: (rom: RomEntry) => void;
+  onBack: () => void;
+}
+
+const STATUS_OPTIONS: Array<{ id: CompletionStatus; label: string }> = [
+  { id: 'playing', label: 'Currently Playing' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'backlog', label: 'Play Later' },
+  { id: 'paused', label: 'Paused' },
+];
+
+export const GameDetailView: React.FC<GameDetailViewProps> = ({
+  rom,
+  metadata,
+  saves,
+  collections,
+  onSaveMetadata,
+  onToggleCollection,
+  onLaunchRom,
+  onBack,
+}) => {
+  const sys = CONSOLE_SYSTEMS[rom.systemId];
+  const [customTitle, setCustomTitle] = useState(metadata?.customTitle || rom.title);
+  const [status, setStatus] = useState<CompletionStatus>(metadata?.status || 'backlog');
+  const [favorite, setFavorite] = useState(Boolean(metadata?.favorite));
+  const [rating, setRating] = useState<number | null>(metadata?.rating ?? null);
+  const [review, setReview] = useState(metadata?.review || '');
+  const [notes, setNotes] = useState(metadata?.notes || '');
+  const [sharedPublicly, setSharedPublicly] = useState(Boolean(metadata?.sharedPublicly));
+  const [artworkUrl, setArtworkUrl] = useState(metadata?.customArtworkUrl || '');
+  const [bossesDefeated, setBossesDefeated] = useState(metadata?.bossesDefeated ?? 0);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const artInputRef = useRef<HTMLInputElement | null>(null);
+
+  const playSeconds = Math.max(rom.playTimeSeconds, metadata?.playTimeSeconds ?? 0);
+
+  const handleArtworkSelect = (file: File) => {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setNotice('Choose a PNG, JPEG, or WebP cover image.');
+      return;
+    }
+    if (file.size > 380 * 1024) {
+      setNotice('Cover artwork must be under 380KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setArtworkUrl(reader.result);
+        setNotice('Artwork attached. Save changes to persist.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setNotice(null);
+    try {
+      await onSaveMetadata({
+        romHash: rom.romHash,
+        systemId: rom.systemId,
+        title: rom.title,
+        customTitle: customTitle.trim() || rom.title,
+        customArtworkUrl: artworkUrl || undefined,
+        status,
+        favorite,
+        rating,
+        review,
+        notes,
+        sharedPublicly,
+        bossesDefeated,
+        playTimeSeconds: playSeconds,
+        lastPlayedAt: rom.lastPlayedAt,
+      });
+      setNotice('Game details saved.');
+      window.setTimeout(() => setNotice(null), 2800);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8">
+      <div className="flex items-center justify-between gap-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Library</span>
+        </button>
+
+        <TactileButton
+          type="button"
+          onClick={() => onLaunchRom(rom)}
+          className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold cursor-pointer"
+        >
+          <Play className="w-4 h-4 fill-current" />
+          <span>{playSeconds > 0 ? 'Continue Playing' : 'Launch Game'}</span>
+        </TactileButton>
+      </div>
+
+      {/* Top Cartridge Hero */}
+      <RevealBlock className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-4 space-y-3">
+          <div className="aspect-[4/3] rounded-xl overflow-hidden border border-neutral-200 dark:border-[#2B2F36] bg-[#141619] flex flex-col items-center justify-center text-center p-4">
+            {artworkUrl ? (
+              <img
+                src={artworkUrl}
+                alt={`${customTitle} custom cover art`}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="space-y-2">
+                <div className="font-mono text-xs text-[#FF7A52]">{sys.shortName}</div>
+                <div className="font-display text-lg font-bold text-white">{customTitle}</div>
+                <div className="font-mono text-[11px] text-neutral-500">
+                  {rom.regionHint} · {formatByteSize(rom.fileSizeBytes)}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <input
+            ref={artInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleArtworkSelect(f);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => artInputRef.current?.click()}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 min-h-[40px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+          >
+            <ImagePlus className="w-3.5 h-3.5" />
+            <span>{artworkUrl ? 'Replace Custom Artwork' : 'Upload Custom Artwork'}</span>
+          </button>
+        </div>
+
+        <div className="lg:col-span-8 space-y-5">
+          <div>
+            <div className="text-xs font-mono text-neutral-500">
+              {sys.name} · {rom.filename} · SHA {rom.romHash.slice(0, 12)}
+            </div>
+            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">{customTitle}</h1>
+          </div>
+
+          <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-neutral-200 dark:border-[#24272E] text-xs">
+            <div>
+              <dt className="text-neutral-500">Playtime</dt>
+              <dd className="mt-1 font-mono text-base font-semibold tabular-nums inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                {formatDurationCompact(playSeconds)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-neutral-500">Status</dt>
+              <dd className="mt-1 font-mono text-base font-semibold capitalize">{status}</dd>
+            </div>
+            <div>
+              <dt className="text-neutral-500">Save Slots</dt>
+              <dd className="mt-1 font-mono text-base font-semibold tabular-nums">{saves.length}</dd>
+            </div>
+            <div>
+              <dt className="text-neutral-500">Last Played</dt>
+              <dd className="mt-1 font-mono text-sm font-medium">
+                {new Date(rom.lastPlayedAt).toLocaleDateString()}
+              </dd>
+            </div>
+          </dl>
+
+          {/* Collections assignment */}
+          {collections.length > 0 && (
+            <div className="pt-4 border-t border-neutral-200 dark:border-[#24272E] space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500">
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Collections</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {collections.map((col) => {
+                  const included = col.romHashes.includes(rom.romHash);
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={() => onToggleCollection(col.id, rom.romHash)}
+                      className={`px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                        included
+                          ? 'border-[#D4441F] bg-[#D4441F]/10 text-[#D4441F] dark:text-[#FF7A52]'
+                          : 'border-neutral-300 dark:border-[#2B2F36] text-neutral-600 dark:text-neutral-400'
+                      }`}
+                    >
+                      {included && <Check className="w-3 h-3" />}
+                      <span>{col.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </RevealBlock>
+
+      {/* Personal Journal, Rating, Review & Sharing Form */}
+      <form
+        onSubmit={handleSave}
+        className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
+      >
+        <div className="lg:col-span-7 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-5">
+          <h2 className="font-display text-lg font-bold">Personal Journal &amp; Review</h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="game-custom-title" className="block text-xs font-medium text-neutral-500 mb-1.5">
+                Custom Display Title
+              </label>
+              <input
+                id="game-custom-title"
+                type="text"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="game-status" className="block text-xs font-medium text-neutral-500 mb-1.5">
+                Completion Status
+              </label>
+              <select
+                id="game-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as CompletionStatus)}
+                className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+              >
+                {STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+            <div>
+              <div className="text-xs font-medium text-neutral-500 mb-1.5">Personal Rating</div>
+              <div className="flex items-center gap-1">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    aria-label={`Rate ${star} out of 5`}
+                    onClick={() => setRating(rating === star ? null : star)}
+                    className={`w-9 h-9 rounded-md border flex items-center justify-center cursor-pointer ${
+                      (rating ?? 0) >= star
+                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-500'
+                        : 'border-neutral-300 dark:border-[#2B2F36] text-neutral-500'
+                    }`}
+                  >
+                    <Star className={`w-4 h-4 ${(rating ?? 0) >= star ? 'fill-current' : ''}`} />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFavorite((f) => !f)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border text-xs font-medium cursor-pointer ${
+                  favorite
+                    ? 'border-[#D4441F] bg-[#D4441F]/10 text-[#D4441F] dark:text-[#FF7A52]'
+                    : 'border-neutral-300 dark:border-[#2B2F36] text-neutral-600 dark:text-neutral-400'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${favorite ? 'fill-current' : ''}`} />
+                <span>{favorite ? 'Favorited' : 'Favorite'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBossesDefeated((b) => b + 1)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-medium cursor-pointer"
+              >
+                <Sword className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                <span>Bosses Defeated: {bossesDefeated}</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="game-review" className="block text-xs font-medium text-neutral-500 mb-1.5">
+              Personal Review (shown if you share this game card)
+            </label>
+            <textarea
+              id="game-review"
+              rows={3}
+              value={review}
+              onChange={(e) => setReview(e.target.value)}
+              placeholder="Write your thoughts on the gameplay, soundtrack, or favorite moment..."
+              className="w-full px-3.5 py-2.5 rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="game-notes" className="block text-xs font-medium text-neutral-500 mb-1.5">
+              Private Notes (boss weaknesses, passwords, puzzle hints)
+            </label>
+            <textarea
+              id="game-notes"
+              rows={3}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Strictly private notes synced only to your account..."
+              className="w-full px-3.5 py-2.5 rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+            />
+          </div>
+
+          <div className="pt-3 border-t border-neutral-200 dark:border-[#24272E] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <label className="inline-flex items-start gap-2.5 text-xs text-neutral-600 dark:text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sharedPublicly}
+                onChange={(e) => setSharedPublicly(e.target.checked)}
+                className="mt-0.5 accent-[#D4441F]"
+              />
+              <span>
+                <strong className="inline-flex items-center gap-1">
+                  <Share2 className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                  Share Game Card on Profile
+                </strong>
+                <span className="block text-neutral-500 mt-0.5">
+                  Shares only title, console, rating, review, and playtime—your ROM files remain strictly private to your account.
+                </span>
+              </span>
+            </label>
+
+            <TactileButton
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {saving ? 'Saving...' : 'Save Game Details'}
+            </TactileButton>
+          </div>
+
+          {notice && (
+            <p role="status" className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              {notice}
+            </p>
+          )}
+        </div>
+
+        {/* Right 5 Cols: Saves & Milestones for this Game */}
+        <div className="lg:col-span-5 space-y-6">
+          <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-4">
+            <h2 className="font-display text-base font-bold">Bound Save Slots ({saves.length})</h2>
+            {saves.length === 0 ? (
+              <p className="text-xs text-neutral-500">
+                No saves uploaded for this cartridge yet. Open the Console Deck during gameplay to store named save states.
+              </p>
+            ) : (
+              <ul className="space-y-2.5">
+                {saves.map((s) => (
+                  <li
+                    key={s.id}
+                    className="p-3 rounded-lg border border-neutral-200 dark:border-[#24272E] bg-neutral-50 dark:bg-[#141619] text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-semibold">
+                        {s.slotLabel || `Slot 0${s.slotNumber}`} · {s.saveType.toUpperCase()}
+                      </span>
+                      <span className="text-neutral-500">{formatByteSize(s.byteSize)}</span>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-neutral-500">
+                      {s.deviceLabel} · {new Date(s.updatedAt).toLocaleString()}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-3">
+            <div className="flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+              <h2 className="font-display text-base font-bold">Game Milestones</h2>
+            </div>
+            <ul className="space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
+              <li>• Mark status as Completed to unlock &ldquo;Roll Credits&rdquo; and earn the Pixel Crown.</li>
+              <li>• Log a Boss Defeat above to unlock &ldquo;Boss Clear&rdquo;.</li>
+              <li>• Add a star rating + review and share your game card to unlock &ldquo;Retro Critic&rdquo; &amp; &ldquo;Shelf Showcase&rdquo;.</li>
+            </ul>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+};

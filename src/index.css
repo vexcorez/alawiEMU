@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Tactile focus ring for keyboard navigation (WCAG AA compliant) */
+:focus-visible {
+  outline: 2px solid #D4441F;
+  outline-offset: 2px;
+}
+
+/* Safe area padding for iOS/Android standalone PWA */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Emulator display shaders (applied strictly over the canvas container) */
+.shader-crt {
+  background-image: linear-gradient(
+    to bottom,
+    rgba(17, 18, 20, 0) 50%,
+    rgba(17, 18, 20, 0.28) 50%
+  );
+  background-size: 100% 4px;
+}
+
+.shader-lcd {
+  background-image:
+    linear-gradient(to right, rgba(17, 18, 20, 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 18, 20, 0.18) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+/* Crisp pixel rendering for emulated frames */
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
