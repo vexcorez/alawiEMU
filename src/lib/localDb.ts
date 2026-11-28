@@ -207,7 +207,25 @@ export async function syncRomToCloudVault(
   let cloudRom: CloudRomRecord | undefined;
   let lastError: string | undefined;
 
-  if (getAuthToken()) {
+  const remoteUser = await getCurrentSupabaseUser();
+  if (remoteUser) {
+    const mirror = await uploadRomToRemoteBucket(remoteUser, {
+      romHash: rom.romHash,
+      title: rom.title,
+      filename: rom.filename,
+      systemId: rom.systemId,
+      regionHint: rom.regionHint,
+      deviceLabel,
+      buffer,
+    });
+    if (mirror.ok) {
+      synced = true;
+      cloudRom = mirror.cloudRom;
+    }
+  }
+
+  // Mirror to platform API when under serverless payload limit or when direct bucket was unavailable
+  if (getAuthToken() && (!synced || buffer.byteLength <= 4 * 1024 * 1024)) {
     const res = await uploadCloudRomBinary({
       romHash: rom.romHash,
       title: rom.title,
@@ -220,23 +238,9 @@ export async function syncRomToCloudVault(
     if (res.cloudRom) {
       synced = true;
       cloudRom = res.cloudRom;
-    } else {
+    } else if (!synced) {
       lastError = res.error;
     }
-  }
-
-  const remoteUser = await getCurrentSupabaseUser();
-  if (remoteUser) {
-    const mirror = await uploadRomToRemoteBucket(remoteUser, {
-      romHash: rom.romHash,
-      title: rom.title,
-      filename: rom.filename,
-      systemId: rom.systemId,
-      regionHint: rom.regionHint,
-      deviceLabel,
-      buffer,
-    });
-    if (mirror.ok) synced = true;
   }
 
   if (synced) {
@@ -255,24 +259,30 @@ export async function getRomBinaryWithCloudFallback(
     return { buffer: localBuffer, downloadedFromCloud: false };
   }
 
+  let apiError: string | undefined;
   if (getAuthToken()) {
     const remote = await downloadCloudRomBinary(rom.romHash);
     if (remote.buffer && remote.buffer.byteLength > 0) {
       await cacheCloudRomLocally(rom, remote.buffer);
       return { buffer: remote.buffer, downloadedFromCloud: true };
     }
-    const remoteUser = await getCurrentSupabaseUser();
-    if (remoteUser) {
-      const bucketBuf = await downloadRomFromRemoteBucket(remoteUser, rom.romHash);
-      if (bucketBuf && bucketBuf.byteLength > 0) {
-        await cacheCloudRomLocally(rom, bucketBuf);
-        return { buffer: bucketBuf, downloadedFromCloud: true };
-      }
+    apiError = remote.error;
+  }
+
+  const remoteUser = await getCurrentSupabaseUser();
+  if (remoteUser) {
+    const bucketBuf = await downloadRomFromRemoteBucket(remoteUser, rom.romHash);
+    if (bucketBuf && bucketBuf.byteLength > 0) {
+      await cacheCloudRomLocally(rom, bucketBuf);
+      return { buffer: bucketBuf, downloadedFromCloud: true };
     }
+  }
+
+  if (getAuthToken() || remoteUser) {
     return {
       buffer: null,
       downloadedFromCloud: false,
-      error: remote.error || 'Cartridge binary not found in Cloud Vault.',
+      error: apiError || 'Cartridge binary not found in Cloud Vault.',
     };
   }
 

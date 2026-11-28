@@ -85,11 +85,31 @@ interface PlatformDatabase {
   activities: StoredActivity[];
 }
 
-const STORE_PATH = path.resolve(process.cwd(), '.alawiemu-store.json');
-const TOKEN_SECRET =
-  process.env.ALAWIEMU_SESSION_SECRET && process.env.ALAWIEMU_SESSION_SECRET.length >= 16
-    ? process.env.ALAWIEMU_SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const STORAGE_DIR = process.env.VERCEL ? path.resolve('/tmp', 'alawiemu-data') : process.cwd();
+const STORE_PATH = path.resolve(STORAGE_DIR, '.alawiemu-store.json');
+
+function resolveTokenSecret(): string {
+  if (process.env.ALAWIEMU_SESSION_SECRET && process.env.ALAWIEMU_SESSION_SECRET.length >= 16) {
+    return process.env.ALAWIEMU_SESSION_SECRET;
+  }
+  const seed =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VERCEL_PROJECT_ID ||
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+    process.env.VERCEL_GIT_REPO_ID ||
+    process.env.VERCEL_URL ||
+    '';
+  if (seed.length >= 6) {
+    return crypto.createHash('sha256').update(`alawiemu-session-v1:${seed}`).digest('hex');
+  }
+  if (process.env.VERCEL) {
+    return crypto.createHash('sha256').update('alawiemu-vercel-default-session-v1').digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const TOKEN_SECRET = resolveTokenSecret();
 
 const VALID_SYSTEM_IDS = new Set<string>(Object.keys(CONSOLE_SYSTEMS));
 
@@ -135,9 +155,14 @@ function loadDb(): PlatformDatabase {
 }
 
 function persistDb(): void {
-  const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, STORE_PATH);
+  try {
+    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
+    const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch {
+    // Keep serving from memory if filesystem is ephemeral/read-only
+  }
 }
 
 export function hashPassword(password: string): { salt: string; hash: string } {
@@ -154,9 +179,13 @@ export function verifyPassword(password: string, salt: string, expectedHex: stri
 }
 
 export function issueSessionToken(userId: string): string {
+  const acc = db.accounts[userId];
   const payload = Buffer.from(
     JSON.stringify({
       sub: userId,
+      email: acc?.email ?? '',
+      username: acc?.username ?? '',
+      displayName: acc?.displayName ?? 'Player',
       iat: Date.now(),
       exp: Date.now() + 1000 * 60 * 60 * 24 * 14, // 14 days
     })
@@ -177,10 +206,55 @@ export function verifySessionToken(token: string | undefined): string | null {
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       sub?: string;
+      email?: string;
+      username?: string;
+      displayName?: string;
       exp?: number;
     };
     if (!parsed.sub || !parsed.exp || Date.now() > parsed.exp) return null;
-    if (!db.accounts[parsed.sub]) return null;
+
+    // Re-hydrate account shell on stateless serverless cold starts using cryptographically verified token claims
+    if (!db.accounts[parsed.sub]) {
+      if (!process.env.VERCEL || !parsed.email) return null;
+      const now = new Date().toISOString();
+      const randomPass = hashPassword(crypto.randomBytes(24).toString('hex'));
+      db.accounts[parsed.sub] = {
+        id: parsed.sub,
+        email: parsed.email.toLowerCase(),
+        username: sanitizeUsername(parsed.username || '') || makeUniqueUsername(parsed.displayName || 'player'),
+        displayName: (parsed.displayName || 'Player').slice(0, 60),
+        passwordSalt: randomPass.salt,
+        passwordHash: randomPass.hash,
+        bio: '',
+        favoriteConsoles: [],
+        favoriteGames: [],
+        currentlyPlaying: null,
+        privacy: { ...DEFAULT_PRIVACY_SETTINGS },
+        companion: { ...DEFAULT_COMPANION_CONFIG },
+        performancePreset: 'balanced',
+        preferredShader: 'clean',
+        createdAt: now,
+        lastActiveAt: now,
+        devices: ['Web Browser'],
+        profileUpdated: false,
+        controllerConnected: false,
+        playedLateNight: false,
+        returnedAfter30Days: false,
+        communityInteractionsCount: 0,
+        cheatsActiveCount: 0,
+      };
+      db.gamesByUser[parsed.sub] = db.gamesByUser[parsed.sub] ?? {};
+      db.cloudRomsByUser[parsed.sub] = db.cloudRomsByUser[parsed.sub] ?? {};
+      db.collectionsByUser[parsed.sub] = db.collectionsByUser[parsed.sub] ?? [];
+      db.sessionsByUser[parsed.sub] = db.sessionsByUser[parsed.sub] ?? [];
+      db.achievementsByUser[parsed.sub] = db.achievementsByUser[parsed.sub] ?? [
+        { achievementId: 'welcome_alawiemu', unlockedAt: now },
+      ];
+      db.milestonesByUser[parsed.sub] = db.milestonesByUser[parsed.sub] ?? [];
+      db.savesByUser[parsed.sub] = db.savesByUser[parsed.sub] ?? {};
+      db.saveBackupsByUser[parsed.sub] = db.saveBackupsByUser[parsed.sub] ?? [];
+      persistDb();
+    }
     return parsed.sub;
   } catch {
     return null;

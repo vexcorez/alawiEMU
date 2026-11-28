@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type { SaveSlotRecord } from './emulatorLogic';
+import type { CloudRomRecord } from './platformTypes';
 import type { CheatFormat, SystemId } from './systems';
 
 export interface CloudCheatRecord {
@@ -279,7 +280,7 @@ export async function uploadRomToRemoteBucket(
     deviceLabel: string;
     buffer: ArrayBuffer;
   }
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; cloudRom?: CloudRomRecord }> {
   const client = getSupabaseClient();
   if (!client) return { ok: false };
   const safeHash = params.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
@@ -294,26 +295,70 @@ export async function uploadRomToRemoteBucket(
     });
   if (uploadErr) return { ok: false };
 
+  const uploadedAt = new Date().toISOString();
+  const title = params.title.slice(0, 160);
+  const filename = params.filename.slice(0, 200);
+  const regionHint = params.regionHint.slice(0, 40);
+  const deviceLabel = params.deviceLabel.slice(0, 60);
+
   await client
     .from('cloud_rom_vault')
     .upsert(
       {
         user_id: user.id,
         rom_hash: safeHash,
-        title: params.title.slice(0, 160),
-        filename: params.filename.slice(0, 200),
+        title,
+        filename,
         system_id: params.systemId,
         file_size_bytes: params.buffer.byteLength,
-        region_hint: params.regionHint.slice(0, 40),
+        region_hint: regionHint,
         storage_path: storagePath,
-        device_label: params.deviceLabel.slice(0, 60),
-        uploaded_at: new Date().toISOString(),
+        device_label: deviceLabel,
+        uploaded_at: uploadedAt,
       },
       { onConflict: 'user_id,rom_hash' }
     )
     .then(() => {});
 
-  return { ok: true };
+  return {
+    ok: true,
+    cloudRom: {
+      id: `rom-${safeHash.slice(0, 12)}`,
+      romHash: safeHash,
+      title,
+      filename,
+      systemId: params.systemId,
+      fileSizeBytes: params.buffer.byteLength,
+      regionHint,
+      uploadedAt,
+      deviceLabel,
+    },
+  };
+}
+
+export async function fetchRemoteCloudRoms(user: User): Promise<CloudRomRecord[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+
+  const { data, error } = await client
+    .from('cloud_rom_vault')
+    .select('*')
+    .eq('user_id', user.id)
+    .order('uploaded_at', { ascending: false });
+
+  if (error || !data) return [];
+
+  return data.map((row) => ({
+    id: `rom-${String(row.rom_hash).slice(0, 12)}`,
+    romHash: String(row.rom_hash).toLowerCase(),
+    title: row.title || row.filename || 'Untitled Cartridge',
+    filename: row.filename || `${row.rom_hash}.bin`,
+    systemId: row.system_id as SystemId,
+    fileSizeBytes: Number(row.file_size_bytes) || 0,
+    regionHint: row.region_hint || 'Unknown Region',
+    uploadedAt: row.uploaded_at || new Date().toISOString(),
+    deviceLabel: row.device_label || 'Cloud Device',
+  }));
 }
 
 export async function downloadRomFromRemoteBucket(

@@ -21,7 +21,11 @@ import {
   signupPlatformAccount,
 } from '../lib/platformApi';
 import type { PlatformUser } from '../lib/platformTypes';
-import { signInSupabase } from '../lib/supabase';
+import {
+  isSupabaseConfigured,
+  signInSupabase,
+  signUpSupabase,
+} from '../lib/supabase';
 import { DinoSprite } from './DinoSprite';
 import { RevealBlock, TactileButton } from './MotionPrimitives';
 
@@ -115,6 +119,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
 
+        if (isSupabaseConfigured) {
+          const cloudSignIn = await signInSupabase(trimmedEmail, password).catch(() => ({
+            user: null,
+            accessToken: null,
+            error: 'Sign-in failed',
+          }));
+          if (!cloudSignIn.user) {
+            await signUpSupabase(trimmedEmail, password, displayName.trim()).catch(() => {});
+          }
+        }
+
         onAuthSuccess(res.user, res.newlyUnlocked);
         onNavigate('/library');
       } else {
@@ -127,8 +142,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           setError(res.error || 'Invalid email, username, or password.');
           return;
         }
-        if (trimmedEmail.includes('@')) {
-          void signInSupabase(trimmedEmail, password).catch(() => {});
+        const loginEmail = res.user.email || (trimmedEmail.includes('@') ? trimmedEmail : '');
+        if (isSupabaseConfigured && loginEmail) {
+          await signInSupabase(loginEmail, password).catch(() => {});
         }
         onAuthSuccess(res.user);
         onNavigate('/library');

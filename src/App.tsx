@@ -62,7 +62,9 @@ import {
   type UserMilestoneRecord,
 } from './lib/platformTypes';
 import {
+  fetchRemoteCloudRoms,
   getCurrentCloudAccessToken,
+  getCurrentSupabaseUser,
   signOutSupabase,
 } from './lib/supabase';
 import { ACCEPTED_ROM_EXTENSIONS, CONSOLE_SYSTEMS, type SystemId } from './lib/systems';
@@ -319,9 +321,12 @@ export default function App() {
       ]);
       setLocalSaves(rawLocalSaves);
 
+      const remoteUser = await getCurrentSupabaseUser();
+      const remoteBucketRoms = remoteUser ? await fetchRemoteCloudRoms(remoteUser) : [];
+
       if (!getAuthToken()) {
-        setCloudRoms([]);
-        setRoms(allLocalRoms);
+        setCloudRoms(remoteBucketRoms);
+        setRoms(mergeLocalAndCloudRoms(allLocalRoms, remoteBucketRoms));
         setCloudSaves([]);
         const merged = await listSaves();
         setSaves(merged);
@@ -331,11 +336,26 @@ export default function App() {
 
       const ws = await fetchWorkspaceState();
       if (ws.data) {
+        const mergedCloudRomMap = new Map<string, CloudRomRecord>();
+        for (const r of remoteBucketRoms) {
+          mergedCloudRomMap.set(r.romHash.toLowerCase(), r);
+        }
+        for (const r of ws.data.cloudRoms ?? []) {
+          const key = r.romHash.toLowerCase();
+          const prev = mergedCloudRomMap.get(key);
+          if (!prev || Date.parse(r.uploadedAt) >= Date.parse(prev.uploadedAt)) {
+            mergedCloudRomMap.set(key, r);
+          }
+        }
+        const combinedCloudRoms = Array.from(mergedCloudRomMap.values()).sort(
+          (a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt)
+        );
+
         setUser(ws.data.user);
         setPerformancePreset(ws.data.user.performancePreset);
         setGameMetaList(ws.data.games);
-        setCloudRoms(ws.data.cloudRoms ?? []);
-        setRoms(mergeLocalAndCloudRoms(allLocalRoms, ws.data.cloudRoms ?? []));
+        setCloudRoms(combinedCloudRoms);
+        setRoms(mergeLocalAndCloudRoms(allLocalRoms, combinedCloudRoms));
         setCollections(ws.data.collections);
         setSessions(ws.data.sessions);
         setAchievements(ws.data.achievements);
@@ -359,8 +379,8 @@ export default function App() {
           announceUnlockedAchievements(ws.data.newlyUnlockedAchievements);
         }
       } else {
-        setCloudRoms([]);
-        setRoms(allLocalRoms);
+        setCloudRoms(remoteBucketRoms);
+        setRoms(mergeLocalAndCloudRoms(allLocalRoms, remoteBucketRoms));
         setCloudSaves([]);
         const merged = await listSaves();
         setSaves(merged);
