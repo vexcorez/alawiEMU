@@ -126,7 +126,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             error: 'Sign-in failed',
           }));
           if (!cloudSignIn.user) {
-            await signUpSupabase(trimmedEmail, password, displayName.trim()).catch(() => {});
+            await signUpSupabase(
+              trimmedEmail,
+              password,
+              displayName.trim(),
+              res.user.username
+            ).catch(() => {});
           }
         }
 

@@ -20,6 +20,7 @@ import type {
 } from './platformTypes';
 import { mergeLocalAndCloudRoms } from './statsLogic';
 import {
+  base64ToUint8Array,
   deleteCloudSave,
   deleteRomFromRemoteBucket,
   downloadRomFromRemoteBucket,
@@ -28,12 +29,13 @@ import {
   getCurrentSupabaseUser,
   pushCheatToSupabase,
   pushSaveToSupabase,
+  uint8ArrayToBase64,
   uploadRomToRemoteBucket,
   type CloudCheatRecord,
 } from './supabase';
 
 export type { RomCloudStatus, RomEntry };
-export { mergeLocalAndCloudRoms };
+export { base64ToUint8Array, mergeLocalAndCloudRoms, uint8ArrayToBase64 };
 
 const DB_NAME = 'alawiemu_vault_v1';
 const DB_VERSION = 2;
@@ -408,9 +410,14 @@ export async function commitSaveSlot(params: {
   const now = new Date().toISOString();
   const id = `${params.rom.romHash}:${params.saveType}:${params.slotNumber}`;
 
-  // Automatically archive previous version before replacing
+  // Automatically archive previous version before replacing (skip noisy rapid auto-save duplicates)
   const existing = await idbGet<SaveSlotRecord>('saves', id).catch(() => undefined);
-  if (existing && existing.checksum !== checksum) {
+  const existingAgeMs = existing ? Date.now() - Date.parse(existing.updatedAt) : Infinity;
+  const shouldBackup =
+    existing &&
+    existing.checksum !== checksum &&
+    (params.saveType === 'state' || existingAgeMs > 120_000);
+  if (shouldBackup && existing) {
     const backup: SaveSlotBackupRecord = {
       id: `bak-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       slotId: existing.id,
@@ -448,19 +455,20 @@ export async function commitSaveSlot(params: {
 
   await idbPut('saves', record);
 
-  // Sync to alawiEMU Cloud Save Vault (platform API + remote storage)
-  if (getAuthToken()) {
-    const platformRes = await pushPlatformCloudSave(record);
-    if (platformRes.saved) {
+  // Sync directly to remote Cloud Save Vault first (supports up to 64 MB save states cleanly on Vercel)
+  const cloudUser = await getCurrentSupabaseUser();
+  if (cloudUser) {
+    const cloudResult = await pushSaveToSupabase(cloudUser, record);
+    if (cloudResult.ok) {
       record.syncStatus = 'synced';
       await idbPut('saves', record);
     }
   }
 
-  const cloudUser = await getCurrentSupabaseUser();
-  if (cloudUser) {
-    const cloudResult = await pushSaveToSupabase(cloudUser, record);
-    if (cloudResult.ok) {
+  // Also mirror to Express platform API when under serverless payload limit
+  if (getAuthToken() && record.byteSize <= 2_500_000) {
+    const platformRes = await pushPlatformCloudSave(record);
+    if (platformRes.saved) {
       record.syncStatus = 'synced';
       await idbPut('saves', record);
     }

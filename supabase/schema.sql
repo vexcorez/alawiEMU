@@ -4,7 +4,7 @@
 -- 1. User Profiles, Preferences, Privacy & Companion State
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
-  username text unique check (username is null or (length(username) between 3 and 24 and username ~ '^[a-zA-Z0-9_]+$')),
+  username text unique check (username is null or (length(username) between 3 and 24 and username ~ '^[a-zA-Z0-9_-]+$')),
   display_name text not null default 'Player' check (length(display_name) between 1 and 60),
   bio text not null default '' check (length(bio) <= 280),
   avatar_color text not null default '#7C9A7A',
@@ -350,4 +350,55 @@ create policy "Users can manage their own private ROM binaries"
   on storage.objects for all
   using (bucket_id = 'rom-binaries' and auth.uid()::text = (storage.foldername(name))[1])
   with check (bucket_id = 'rom-binaries' and auth.uid()::text = (storage.foldername(name))[1]);
+
+-- 11. Automatic Profile Provisioning Trigger on auth.users Signup
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  raw_name text;
+  raw_user text;
+  clean_user text;
+begin
+  raw_name := coalesce(
+    nullif(trim(new.raw_user_meta_data->>'display_name'), ''),
+    split_part(coalesce(new.email, 'player'), '@', 1),
+    'Player'
+  );
+  raw_user := lower(
+    regexp_replace(
+      coalesce(nullif(trim(new.raw_user_meta_data->>'username'), ''), raw_name),
+      '[^a-zA-Z0-9_-]+',
+      '_',
+      'g'
+    )
+  );
+  clean_user := left(trim(both '_-' from raw_user), 20);
+
+  if length(clean_user) < 3 then
+    clean_user := 'player_' || substr(replace(new.id::text, '-', ''), 1, 6);
+  end if;
+
+  if exists (select 1 from public.profiles where lower(username) = lower(clean_user) and id <> new.id) then
+    clean_user := left(clean_user, 17) || '_' || substr(replace(new.id::text, '-', ''), 1, 6);
+  end if;
+
+  insert into public.profiles (id, username, display_name, updated_at)
+  values (new.id, clean_user, left(raw_name, 60), now())
+  on conflict (id) do update set
+    display_name = coalesce(nullif(public.profiles.display_name, ''), excluded.display_name),
+    username = coalesce(public.profiles.username, excluded.username),
+    updated_at = now();
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
 

@@ -52,6 +52,92 @@ export async function getCurrentCloudAccessToken(): Promise<string | null> {
   return data.session?.access_token ?? null;
 }
 
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    let chunk = '';
+    for (let j = 0; j < slice.length; j++) {
+      chunk += String.fromCharCode(slice[j]);
+    }
+    parts.push(chunk);
+  }
+  return btoa(parts.join(''));
+}
+
+export function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function makeCleanHandle(raw: string | undefined, fallback: string, userId: string): string {
+  const base = (raw || fallback || 'player')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '')
+    .slice(0, 20);
+  if (base.length >= 3) return base;
+  return `player_${userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || '001'}`;
+}
+
+export async function ensureSupabaseProfile(
+  user: User,
+  displayName?: string,
+  username?: string
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+
+  const meta = (user.user_metadata ?? {}) as { display_name?: string; username?: string };
+  const cleanName =
+    (displayName || meta.display_name || user.email?.split('@')[0] || 'Player')
+      .trim()
+      .slice(0, 60) || 'Player';
+  const cleanUser = makeCleanHandle(username || meta.username, cleanName, user.id);
+
+  const { data: existing } = await client
+    .from('profiles')
+    .select('id, username, display_name')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (existing?.id) return;
+
+  const { error } = await client.from('profiles').upsert(
+    {
+      id: user.id,
+      username: cleanUser,
+      display_name: cleanName,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    // Retry with unique suffix if username collided
+    const uniqueUser = `${cleanUser.slice(0, 17)}_${user.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)}`;
+    await client
+      .from('profiles')
+      .upsert(
+        {
+          id: user.id,
+          username: uniqueUser,
+          display_name: cleanName,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      )
+      .then(() => {});
+  }
+}
+
 export async function signInSupabase(
   email: string,
   password: string
@@ -62,6 +148,9 @@ export async function signInSupabase(
   }
   const { data, error } = await client.auth.signInWithPassword({ email, password });
   if (error) return { user: null, accessToken: null, error: error.message };
+  if (data.user && data.session) {
+    await ensureSupabaseProfile(data.user).catch(() => {});
+  }
   return {
     user: data.user,
     accessToken: data.session?.access_token ?? null,
@@ -72,31 +161,29 @@ export async function signInSupabase(
 export async function signUpSupabase(
   email: string,
   password: string,
-  displayName?: string
+  displayName?: string,
+  username?: string
 ): Promise<{ user: User | null; accessToken: string | null; error: string | null }> {
   const client = getSupabaseClient();
   if (!client) {
     return { user: null, accessToken: null, error: null };
   }
   const cleanName = (displayName || '').trim().slice(0, 60) || 'Player';
+  const cleanUser = username?.trim() ? username.trim().toLowerCase().slice(0, 24) : undefined;
   const { data, error } = await client.auth.signUp({
     email,
     password,
     options: {
-      data: { display_name: cleanName },
+      data: {
+        display_name: cleanName,
+        ...(cleanUser ? { username: cleanUser } : {}),
+      },
     },
   });
   if (error) return { user: null, accessToken: null, error: error.message };
 
   if (data.user && data.session) {
-    await client
-      .from('profiles')
-      .upsert({
-        id: data.user.id,
-        display_name: cleanName,
-        updated_at: new Date().toISOString(),
-      })
-      .then(() => {});
+    await ensureSupabaseProfile(data.user, cleanName, cleanUser).catch(() => {});
   }
 
   return {
@@ -121,6 +208,8 @@ export async function signOutSupabase(): Promise<void> {
   await client.auth.signOut().catch(() => {});
 }
 
+const INLINE_SAVE_LIMIT_BYTES = 1_500_000; // 1.5 MB inline DB threshold; larger states use private rom-saves bucket
+
 export async function pushSaveToSupabase(
   user: User,
   save: SaveSlotRecord
@@ -128,54 +217,74 @@ export async function pushSaveToSupabase(
   const client = getSupabaseClient();
   if (!client) return { ok: false, error: 'Remote cloud sync unavailable.' };
 
-  try {
-    const valRes = await fetch('/api/validate/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        romHash: save.romHash,
-        romTitle: save.romTitle,
-        systemId: save.systemId,
-        slotNumber: save.slotNumber,
-        saveType: save.saveType,
-        byteSize: save.byteSize,
-        checksum: save.checksum,
-      }),
-    });
-    if (!valRes.ok) {
-      const errData = await valRes.json().catch(() => ({}));
-      return {
-        ok: false,
-        error: errData.errors?.[0] || 'Save payload validation failed.',
-      };
+  const safeHash = save.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
+  let storagePath: string | null = null;
+  let inlinePayload: string | null = save.payloadBase64;
+
+  // Store large save states (N64, NDS, PS1, PSP) directly in the private rom-saves bucket
+  if (save.byteSize > INLINE_SAVE_LIMIT_BYTES && save.payloadBase64) {
+    const bytes = base64ToUint8Array(save.payloadBase64);
+    const candidatePath = `${user.id}/${safeHash}/${save.saveType}_slot${save.slotNumber}.bin`;
+    const { error: uploadErr } = await client.storage
+      .from('rom-saves')
+      .upload(candidatePath, bytes, {
+        contentType: 'application/octet-stream',
+        upsert: true,
+      });
+    if (!uploadErr) {
+      storagePath = candidatePath;
+      inlinePayload = null;
     }
-  } catch {
-    // Allow graceful offline fallback
   }
 
-  const { error } = await client.from('save_slots').upsert(
-    {
-      user_id: user.id,
-      rom_hash: save.romHash,
-      rom_title: save.romTitle,
-      system_id: save.systemId,
-      slot_number: save.slotNumber,
-      save_type: save.saveType,
-      payload_base64: save.payloadBase64,
-      byte_size: save.byteSize,
-      checksum: save.checksum,
-      device_label: save.deviceLabel,
-      thumbnail_data_url: save.thumbnailDataUrl ?? null,
-      updated_at: save.updatedAt,
-    },
-    { onConflict: 'user_id,rom_hash,slot_number,save_type' }
-  );
+  const rowPayload = {
+    user_id: user.id,
+    rom_hash: save.romHash,
+    rom_title: save.romTitle.slice(0, 160),
+    system_id: save.systemId,
+    slot_number: save.slotNumber,
+    slot_label: (save.slotLabel || '').slice(0, 80),
+    save_type: save.saveType,
+    payload_base64: inlinePayload,
+    storage_path: storagePath,
+    byte_size: save.byteSize,
+    checksum: save.checksum,
+    device_label: save.deviceLabel.slice(0, 60),
+    thumbnail_data_url: save.thumbnailDataUrl ?? null,
+    updated_at: save.updatedAt,
+  };
+
+  let { error } = await client
+    .from('save_slots')
+    .upsert(rowPayload, { onConflict: 'user_id,rom_hash,slot_number,save_type' });
+
+  // Backward-compatible fallback if older schema hasn't added slot_label yet
+  if (error && error.message?.toLowerCase().includes('slot_label')) {
+    const { slot_label: _ignored, ...compatPayload } = rowPayload;
+    const retry = await client
+      .from('save_slots')
+      .upsert(compatPayload, { onConflict: 'user_id,rom_hash,slot_number,save_type' });
+    error = retry.error;
+  }
 
   if (error) return { ok: false, error: 'Could not sync save to cloud vault.' };
   return { ok: true };
 }
 
-export async function fetchCloudSaves(user: User, romHash?: string): Promise<SaveSlotRecord[]> {
+export async function downloadSavePayloadFromBucket(storagePath: string): Promise<string | null> {
+  const client = getSupabaseClient();
+  if (!client || !storagePath) return null;
+  const { data, error } = await client.storage.from('rom-saves').download(storagePath);
+  if (error || !data) return null;
+  const buf = await data.arrayBuffer();
+  return uint8ArrayToBase64(new Uint8Array(buf));
+}
+
+export async function fetchCloudSaves(
+  user: User,
+  romHash?: string,
+  hydrateBucketPayloads = false
+): Promise<SaveSlotRecord[]> {
   const client = getSupabaseClient();
   if (!client) return [];
 
@@ -192,27 +301,46 @@ export async function fetchCloudSaves(user: User, romHash?: string): Promise<Sav
   const { data, error } = await query;
   if (error || !data) return [];
 
-  return data.map((row) => ({
-    id: `${row.rom_hash}:${row.save_type}:${row.slot_number}`,
-    romHash: row.rom_hash,
-    romTitle: row.rom_title,
-    systemId: row.system_id as SystemId,
-    slotNumber: row.slot_number,
-    slotLabel: row.slot_label || undefined,
-    saveType: row.save_type,
-    payloadBase64: row.payload_base64 || '',
-    byteSize: row.byte_size,
-    checksum: row.checksum,
-    deviceLabel: row.device_label || 'Cloud Device',
-    thumbnailDataUrl: row.thumbnail_data_url || undefined,
-    updatedAt: row.updated_at,
-    syncStatus: 'synced',
-  }));
+  const shouldHydrate = hydrateBucketPayloads || Boolean(romHash);
+  const records: SaveSlotRecord[] = await Promise.all(
+    data.map(async (row) => {
+      let payloadBase64: string = row.payload_base64 || '';
+      if (!payloadBase64 && row.storage_path && shouldHydrate) {
+        const fetched = await downloadSavePayloadFromBucket(row.storage_path).catch(() => null);
+        if (fetched) payloadBase64 = fetched;
+      }
+      return {
+        id: `${row.rom_hash}:${row.save_type}:${row.slot_number}`,
+        romHash: row.rom_hash,
+        romTitle: row.rom_title,
+        systemId: row.system_id as SystemId,
+        slotNumber: row.slot_number,
+        slotLabel: row.slot_label || undefined,
+        saveType: row.save_type,
+        payloadBase64,
+        byteSize: row.byte_size,
+        checksum: row.checksum,
+        deviceLabel: row.device_label || 'Cloud Device',
+        thumbnailDataUrl: row.thumbnail_data_url || undefined,
+        updatedAt: row.updated_at,
+        syncStatus: 'synced' as const,
+      };
+    })
+  );
+
+  return records;
 }
 
 export async function deleteCloudSave(user: User, save: SaveSlotRecord): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;
+  const safeHash = save.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
+  if (safeHash.length >= 16) {
+    await client.storage
+      .from('rom-saves')
+      .remove([`${user.id}/${safeHash}/${save.saveType}_slot${save.slotNumber}.bin`])
+      .catch(() => {});
+  }
   const { error } = await client
     .from('save_slots')
     .delete()

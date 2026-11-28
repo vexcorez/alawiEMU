@@ -285,7 +285,7 @@ export function sanitizeUsername(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_]/g, '')
+    .replace(/[^a-z0-9_-]/g, '')
     .slice(0, 24);
 }
 
@@ -302,6 +302,7 @@ function makeUniqueUsername(baseRaw: string): string {
 }
 
 export function createAccount(params: {
+  id?: string;
   email: string;
   password: string;
   displayName: string;
@@ -329,7 +330,7 @@ export function createAccount(params: {
   if (params.username && params.username.trim()) {
     const clean = sanitizeUsername(params.username);
     if (clean.length < 3 || clean.length > 24) {
-      return { error: 'Username must be 3–24 letters, numbers, or underscores.' };
+      return { error: 'Username must be 3–24 letters, numbers, underscores, or hyphens.' };
     }
     const usernameTaken = Object.values(db.accounts).some((a) => a.username.toLowerCase() === clean);
     if (usernameTaken) {
@@ -342,7 +343,7 @@ export function createAccount(params: {
 
   const { salt, hash } = hashPassword(params.password);
   const now = new Date().toISOString();
-  const id = `usr_${crypto.randomUUID()}`;
+  const id = params.id && /^[a-zA-Z0-9_-]{4,80}$/.test(params.id) ? params.id : `usr_${crypto.randomUUID()}`;
   const deviceLabel = (params.deviceLabel || 'Web Browser').slice(0, 60);
 
   const account: StoredAccount = {
@@ -424,6 +425,7 @@ export function upsertExternalAccount(params: {
   externalId: string;
   email: string;
   displayName?: string;
+  username?: string;
   deviceLabel?: string;
 }): { user: PlatformUser; token: string } {
   const existing =
@@ -432,6 +434,13 @@ export function upsertExternalAccount(params: {
   const now = new Date().toISOString();
 
   if (existing) {
+    if (params.displayName && params.displayName.trim().length >= 2) {
+      existing.displayName = params.displayName.trim().slice(0, 60);
+    }
+    if (params.username) {
+      const clean = sanitizeUsername(params.username);
+      if (clean.length >= 3) existing.username = clean;
+    }
     existing.lastActiveAt = now;
     const dev = (params.deviceLabel || '').trim().slice(0, 60);
     if (dev && !existing.devices.includes(dev)) existing.devices.push(dev);
@@ -440,7 +449,12 @@ export function upsertExternalAccount(params: {
   }
 
   const displayName = (params.displayName || params.email.split('@')[0] || 'Player').slice(0, 60);
-  const username = makeUniqueUsername(displayName);
+  const requestedUsername = params.username ? sanitizeUsername(params.username) : '';
+  const username =
+    requestedUsername.length >= 3 &&
+    !Object.values(db.accounts).some((a) => a.username.toLowerCase() === requestedUsername)
+      ? requestedUsername
+      : makeUniqueUsername(requestedUsername || displayName);
   const randomPass = hashPassword(crypto.randomBytes(24).toString('hex'));
 
   const account: StoredAccount = {

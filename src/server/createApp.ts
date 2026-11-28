@@ -75,42 +75,263 @@ function safeDecodeHeader(val: string | string[] | undefined, fallback: string, 
   }
 }
 
-async function tryAutoConfirmCloudAuth(email: string, password: string, displayName: string): Promise<void> {
-  const url = process.env.VITE_SUPABASE_URL?.trim();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (!url || !serviceKey || !url.startsWith('https://')) return;
+function getCloudConfig(): { url: string; anonKey: string; serviceKey: string } {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return { url, anonKey, serviceKey };
+}
+
+function buildSafeProfileUsername(raw: string | undefined, fallback: string, userId: string): string {
+  const base = (raw || fallback || 'player')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '')
+    .slice(0, 20);
+  if (base.length >= 3) return base;
+  return `player_${userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || '001'}`;
+}
+
+async function upsertRemoteProfileRow(params: {
+  url: string;
+  apiKey: string;
+  bearerToken: string;
+  userId: string;
+  displayName: string;
+  username?: string;
+}): Promise<void> {
+  const cleanUsername = buildSafeProfileUsername(params.username, params.displayName, params.userId);
+  const payload = {
+    id: params.userId,
+    username: cleanUsername,
+    display_name: params.displayName.trim().slice(0, 60) || 'Player',
+    updated_at: new Date().toISOString(),
+  };
 
   try {
-    await fetch(`${url.replace(/\/$/, '')}/auth/v1/admin/users`, {
+    const res = await fetch(`${params.url}/rest/v1/profiles?on_conflict=id`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        apikey: params.apiKey,
+        Authorization: `Bearer ${params.bearerToken}`,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    // If username collided with another account, retry once with a short unique suffix
+    if (!res.ok && res.status === 409) {
+      const suffixed = `${cleanUsername.slice(0, 17)}_${params.userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)}`;
+      await fetch(`${params.url}/rest/v1/profiles?on_conflict=id`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: params.apiKey,
+          Authorization: `Bearer ${params.bearerToken}`,
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({ ...payload, username: suffixed }),
+      });
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+}
+
+async function fetchRemoteProfileRow(params: {
+  url: string;
+  apiKey: string;
+  bearerToken: string;
+  userId: string;
+}): Promise<{ username?: string; display_name?: string } | null> {
+  try {
+    const res = await fetch(
+      `${params.url}/rest/v1/profiles?id=eq.${encodeURIComponent(params.userId)}&select=username,display_name&limit=1`,
+      {
+        headers: {
+          apikey: params.apiKey,
+          Authorization: `Bearer ${params.bearerToken}`,
+        },
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ username?: string; display_name?: string }>;
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function provisionCloudAuthAndProfile(params: {
+  email: string;
+  password: string;
+  displayName: string;
+  username?: string;
+}): Promise<{ userId?: string; alreadyExists?: boolean; error?: string }> {
+  const { url, anonKey, serviceKey } = getCloudConfig();
+  if (!url || !url.startsWith('https://')) return {};
+
+  // Path A: Admin API with service role key (instant email confirmation + guaranteed profile row)
+  if (serviceKey) {
+    try {
+      const res = await fetch(`${url}/auth/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+        body: JSON.stringify({
+          email: params.email,
+          password: params.password,
+          email_confirm: true,
+          user_metadata: {
+            display_name: params.displayName,
+            username: params.username || undefined,
+          },
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        msg?: string;
+        message?: string;
+        error_code?: string;
+      };
+
+      if (res.ok && data.id) {
+        await upsertRemoteProfileRow({
+          url,
+          apiKey: serviceKey,
+          bearerToken: serviceKey,
+          userId: data.id,
+          displayName: params.displayName,
+          username: params.username,
+        });
+        return { userId: data.id };
+      }
+
+      const errText = `${data.error_code || ''} ${data.msg || ''} ${data.message || ''}`.toLowerCase();
+      if (res.status === 422 || errText.includes('already') || errText.includes('exists')) {
+        return { alreadyExists: true };
+      }
+    } catch {
+      // Fall through to anon signup
+    }
+  }
+
+  // Path B: Public Auth signup with anon key (creates real auth user even if service key isn't configured)
+  if (anonKey) {
+    try {
+      const res = await fetch(`${url}/auth/v1/signup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+        },
+        body: JSON.stringify({
+          email: params.email,
+          password: params.password,
+          data: {
+            display_name: params.displayName,
+            username: params.username || undefined,
+          },
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        user?: { id?: string };
+        access_token?: string;
+        session?: { access_token?: string };
+        msg?: string;
+        message?: string;
+        error_code?: string;
+      };
+
+      const createdId = data.user?.id || data.id;
+      const accessToken = data.session?.access_token || data.access_token;
+
+      if (res.ok && createdId) {
+        if (accessToken) {
+          await upsertRemoteProfileRow({
+            url,
+            apiKey: anonKey,
+            bearerToken: accessToken,
+            userId: createdId,
+            displayName: params.displayName,
+            username: params.username,
+          });
+        }
+        return { userId: createdId };
+      }
+
+      const errText = `${data.error_code || ''} ${data.msg || ''} ${data.message || ''}`.toLowerCase();
+      if (errText.includes('already') || errText.includes('registered')) {
+        return { alreadyExists: true };
+      }
+    } catch {
+      // Fall back to local account creation
+    }
+  }
+
+  return {};
+}
+
+async function resolveEmailByRemoteUsername(username: string): Promise<string | null> {
+  const { url, serviceKey } = getCloudConfig();
+  if (!url || !serviceKey) return null;
+  const clean = username.trim().replace(/^@/, '').toLowerCase();
+  if (!/^[a-z0-9_-]{3,24}$/.test(clean)) return null;
+
+  try {
+    const profileRes = await fetch(
+      `${url}/rest/v1/profiles?username=ilike.${encodeURIComponent(clean)}&select=id&limit=1`,
+      {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      }
+    );
+    if (!profileRes.ok) return null;
+    const rows = (await profileRes.json()) as Array<{ id?: string }>;
+    const userId = rows[0]?.id;
+    if (!userId) return null;
+
+    const userRes = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+      headers: {
         apikey: serviceKey,
         Authorization: `Bearer ${serviceKey}`,
       },
-      body: JSON.stringify({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: { display_name: displayName },
-      }),
     });
+    if (!userRes.ok) return null;
+    const userObj = (await userRes.json()) as { email?: string };
+    return userObj.email ? userObj.email.toLowerCase() : null;
   } catch {
-    // Best-effort sync with optional remote auth infrastructure
+    return null;
   }
 }
 
 async function tryVerifyExternalPasswordLogin(
-  email: string,
+  identifier: string,
   password: string,
   deviceLabel?: string
 ): Promise<{ user: ReturnType<typeof upsertExternalAccount>['user']; token: string } | null> {
-  const url = process.env.VITE_SUPABASE_URL?.trim();
-  const anonKey = process.env.VITE_SUPABASE_ANON_KEY?.trim();
-  if (!url || !anonKey || !url.startsWith('https://') || !email.includes('@')) return null;
+  const { url, anonKey, serviceKey } = getCloudConfig();
+  if (!url || !anonKey || !url.startsWith('https://')) return null;
+
+  let email = identifier.trim().toLowerCase();
+  if (!email.includes('@')) {
+    const resolved = await resolveEmailByRemoteUsername(email);
+    if (!resolved) return null;
+    email = resolved;
+  }
 
   try {
-    const res = await fetch(`${url.replace(/\/$/, '')}/auth/v1/token?grant_type=password`, {
+    const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -120,13 +341,49 @@ async function tryVerifyExternalPasswordLogin(
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      user?: { id?: string; email?: string; user_metadata?: { display_name?: string } };
+      access_token?: string;
+      user?: {
+        id?: string;
+        email?: string;
+        user_metadata?: { display_name?: string; username?: string };
+      };
     };
     if (!data.user?.id || !data.user?.email) return null;
+
+    const tokenForProfile = data.access_token || serviceKey;
+    const keyForProfile = data.access_token ? anonKey : serviceKey;
+    let profileRow = tokenForProfile
+      ? await fetchRemoteProfileRow({
+          url,
+          apiKey: keyForProfile,
+          bearerToken: tokenForProfile,
+          userId: data.user.id,
+        })
+      : null;
+
+    const resolvedDisplayName =
+      profileRow?.display_name ||
+      data.user.user_metadata?.display_name ||
+      data.user.email.split('@')[0] ||
+      'Player';
+    const resolvedUsername = profileRow?.username || data.user.user_metadata?.username;
+
+    if (!profileRow && tokenForProfile) {
+      await upsertRemoteProfileRow({
+        url,
+        apiKey: keyForProfile,
+        bearerToken: tokenForProfile,
+        userId: data.user.id,
+        displayName: resolvedDisplayName,
+        username: resolvedUsername,
+      });
+    }
+
     return upsertExternalAccount({
       externalId: data.user.id,
       email: data.user.email,
-      displayName: data.user.user_metadata?.display_name,
+      displayName: resolvedDisplayName,
+      username: resolvedUsername,
       deviceLabel,
     });
   } catch {
@@ -157,23 +414,54 @@ export function createApp(): express.Express {
     });
   });
 
-  // Instant account creation without email verification blocker
+  // Instant account creation synced with remote auth + profile storage for cross-device login
   app.post('/api/auth/signup', async (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const email = typeof body.email === 'string' ? body.email : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    const displayName = typeof body.displayName === 'string' ? body.displayName : '';
-    const username = typeof body.username === 'string' ? body.username : undefined;
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    const username = typeof body.username === 'string' ? body.username.trim() : undefined;
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
 
-    const result = createAccount({ email, password, displayName, username, deviceLabel });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (displayName.length < 2) {
+      res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      return;
+    }
+
+    const provisioned = await provisionCloudAuthAndProfile({
+      email,
+      password,
+      displayName,
+      username,
+    });
+
+    if (provisioned.alreadyExists) {
+      res.status(409).json({
+        error: 'An alawiEMU account with this email already exists. Try signing in instead.',
+      });
+      return;
+    }
+
+    const result = createAccount({
+      id: provisioned.userId,
+      email,
+      password,
+      displayName,
+      username,
+      deviceLabel,
+    });
     if (result.error || !result.user || !result.token) {
       res.status(400).json({ error: result.error || 'Could not create account.' });
       return;
     }
-
-    // If remote admin key is configured, auto-confirm remote auth user with email_confirm: true
-    await tryAutoConfirmCloudAuth(email.trim().toLowerCase(), password, result.user.displayName);
 
     res.status(201).json({
       user: result.user,
@@ -193,16 +481,23 @@ export function createApp(): express.Express {
     const password = typeof body.password === 'string' ? body.password : '';
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
 
-    const result = authenticateAccount({ identifier, password, deviceLabel });
-    if (result.user && result.token) {
-      res.json({ user: result.user, token: result.token });
+    // Prioritize remote cloud auth verification so cross-device accounts always resolve their real UUID & profile
+    const external = await tryVerifyExternalPasswordLogin(identifier, password, deviceLabel);
+    if (external) {
+      res.json({ user: external.user, token: external.token });
       return;
     }
 
-    // Fallback: verify against remote cloud auth (handles stateless serverless cold starts cleanly)
-    const external = await tryVerifyExternalPasswordLogin(identifier.trim().toLowerCase(), password, deviceLabel);
-    if (external) {
-      res.json({ user: external.user, token: external.token });
+    const result = authenticateAccount({ identifier, password, deviceLabel });
+    if (result.user && result.token) {
+      // Backfill remote auth & profile for older local-only accounts so cross-device login works next time
+      void provisionCloudAuthAndProfile({
+        email: result.user.email,
+        password,
+        displayName: result.user.displayName,
+        username: result.user.username,
+      }).catch(() => {});
+      res.json({ user: result.user, token: result.token });
       return;
     }
 
@@ -214,8 +509,7 @@ export function createApp(): express.Express {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
-    const url = process.env.VITE_SUPABASE_URL?.trim();
-    const anonKey = process.env.VITE_SUPABASE_ANON_KEY?.trim();
+    const { url, anonKey } = getCloudConfig();
 
     if (!accessToken || !url || !anonKey) {
       res.status(401).json({ error: 'Authentication session could not be verified.' });
@@ -223,7 +517,7 @@ export function createApp(): express.Express {
     }
 
     try {
-      const verifyRes = await fetch(`${url.replace(/\/$/, '')}/auth/v1/user`, {
+      const verifyRes = await fetch(`${url}/auth/v1/user`, {
         headers: {
           apikey: anonKey,
           Authorization: `Bearer ${accessToken}`,
@@ -236,16 +530,43 @@ export function createApp(): express.Express {
       const userData = (await verifyRes.json()) as {
         id?: string;
         email?: string;
-        user_metadata?: { display_name?: string };
+        user_metadata?: { display_name?: string; username?: string };
       };
       if (!userData.id || !userData.email) {
         res.status(401).json({ error: 'Incomplete account identity.' });
         return;
       }
+
+      const profileRow = await fetchRemoteProfileRow({
+        url,
+        apiKey: anonKey,
+        bearerToken: accessToken,
+        userId: userData.id,
+      });
+
+      const resolvedDisplayName =
+        profileRow?.display_name ||
+        userData.user_metadata?.display_name ||
+        userData.email.split('@')[0] ||
+        'Player';
+      const resolvedUsername = profileRow?.username || userData.user_metadata?.username;
+
+      if (!profileRow) {
+        await upsertRemoteProfileRow({
+          url,
+          apiKey: anonKey,
+          bearerToken: accessToken,
+          userId: userData.id,
+          displayName: resolvedDisplayName,
+          username: resolvedUsername,
+        });
+      }
+
       const bridged = upsertExternalAccount({
         externalId: userData.id,
         email: userData.email,
-        displayName: userData.user_metadata?.display_name,
+        displayName: resolvedDisplayName,
+        username: resolvedUsername,
         deviceLabel,
       });
       res.json(bridged);
