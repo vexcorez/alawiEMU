@@ -76,30 +76,55 @@ function safeDecodeHeader(val: string | string[] | undefined, fallback: string, 
   }
 }
 
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
+function findEnvBySuffix(suffixes: string[]): string {
+  for (const key of Object.keys(process.env)) {
+    const upper = key.toUpperCase();
+    if (suffixes.some((suffix) => upper === suffix || upper.endsWith(`_${suffix}`))) {
+      const val = cleanEnvValue(process.env[key]);
+      if (val) return val;
+    }
+  }
+  return '';
+}
+
 function getCloudConfig(): { url: string; anonKey: string; serviceKey: string } {
   const url = (
-    process.env.VITE_SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    process.env.SUPABASE_URL ||
-    ''
-  )
-    .trim()
-    .replace(/\/$/, '');
-  const anonKey = (
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    ''
-  ).trim();
-  const serviceKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    ''
-  ).trim();
+    cleanEnvValue(process.env.VITE_SUPABASE_URL) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnvValue(process.env.SUPABASE_URL) ||
+    cleanEnvValue(process.env.SUPABASE_PROJECT_URL) ||
+    cleanEnvValue(process.env.PUBLIC_SUPABASE_URL) ||
+    findEnvBySuffix(['SUPABASE_URL', 'SUPABASE_PROJECT_URL'])
+  ).replace(/\/$/, '');
+
+  const anonKey =
+    cleanEnvValue(process.env.VITE_SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_PUBLISHABLE_KEY) ||
+    findEnvBySuffix([
+      'SUPABASE_ANON_KEY',
+      'SUPABASE_PUBLISHABLE_KEY',
+      'SUPABASE_PUBLISHABLE_DEFAULT_KEY',
+    ]);
+
+  const serviceKey =
+    cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_SECRET_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_SERVICE_KEY) ||
+    findEnvBySuffix(['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_KEY']);
+
   return { url, anonKey, serviceKey };
 }
 
