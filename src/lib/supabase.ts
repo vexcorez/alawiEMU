@@ -15,19 +15,44 @@ export interface CloudCheatRecord {
   syncStatus: 'local' | 'synced';
 }
 
-const CLOUD_ENDPOINT = import.meta.env.VITE_SUPABASE_URL?.trim() || '';
-const CLOUD_PUBLIC_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
+let runtimeEndpoint = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/$/, '');
+let runtimePublicKey = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  ''
+).trim();
 
-export const isSupabaseConfigured = Boolean(
-  CLOUD_ENDPOINT.startsWith('https://') && CLOUD_PUBLIC_KEY.length > 16
+export let isSupabaseConfigured = Boolean(
+  runtimeEndpoint.startsWith('https://') && runtimePublicKey.length > 16
 );
 
 let clientInstance: SupabaseClient | null = null;
+let runtimeConfigPromise: Promise<boolean> | null = null;
+
+export async function ensureCloudConfigured(): Promise<boolean> {
+  if (isSupabaseConfigured) return true;
+  if (typeof window === 'undefined') return false;
+  if (!runtimeConfigPromise) {
+    runtimeConfigPromise = fetch('/api/runtime-config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg: { configured?: boolean; endpoint?: string; publicKey?: string } | null) => {
+        if (cfg?.configured && cfg.endpoint?.startsWith('https://') && (cfg.publicKey?.length || 0) > 16) {
+          runtimeEndpoint = cfg.endpoint.trim().replace(/\/$/, '');
+          runtimePublicKey = cfg.publicKey!.trim();
+          isSupabaseConfigured = true;
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false);
+  }
+  return runtimeConfigPromise;
+}
 
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured) return null;
   if (!clientInstance) {
-    clientInstance = createClient(CLOUD_ENDPOINT, CLOUD_PUBLIC_KEY, {
+    clientInstance = createClient(runtimeEndpoint, runtimePublicKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
@@ -38,8 +63,13 @@ export function getSupabaseClient(): SupabaseClient | null {
   return clientInstance;
 }
 
+export async function getSupabaseClientAsync(): Promise<SupabaseClient | null> {
+  await ensureCloudConfigured();
+  return getSupabaseClient();
+}
+
 export async function getCurrentSupabaseUser(): Promise<User | null> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return null;
   const { data: sessionData } = await client.auth.getSession();
   if (sessionData.session?.user) return sessionData.session.user;
@@ -48,10 +78,28 @@ export async function getCurrentSupabaseUser(): Promise<User | null> {
 }
 
 export async function getCurrentCloudAccessToken(): Promise<string | null> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return null;
   const { data } = await client.auth.getSession();
   return data.session?.access_token ?? null;
+}
+
+export async function setSupabaseSession(
+  accessToken: string,
+  refreshToken: string
+): Promise<{ user: User | null; error: string | null }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) {
+    return { user: null, error: 'Cloud storage client is not configured.' };
+  }
+  const { data, error } = await client.auth.setSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+  });
+  if (error) {
+    return { user: null, error: error.message };
+  }
+  return { user: data.user ?? data.session?.user ?? null, error: null };
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -94,7 +142,7 @@ export async function ensureSupabaseProfile(
   displayName?: string,
   username?: string
 ): Promise<void> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return;
 
   const meta = (user.user_metadata ?? {}) as { display_name?: string; username?: string };
@@ -145,7 +193,7 @@ export async function resolveCloudLoginEmail(identifier: string): Promise<string
   if (!clean) return null;
   if (clean.includes('@')) return clean.toLowerCase();
 
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return null;
 
   const { data, error } = await client.rpc('resolve_login_email', {
@@ -170,7 +218,7 @@ export async function signInSupabase(
   email: string,
   password: string
 ): Promise<{ user: User | null; accessToken: string | null; error: string | null }> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) {
     return { user: null, accessToken: null, error: null };
   }
@@ -192,7 +240,7 @@ export async function signUpSupabase(
   displayName?: string,
   username?: string
 ): Promise<{ user: User | null; accessToken: string | null; error: string | null }> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) {
     return { user: null, accessToken: null, error: null };
   }
@@ -222,16 +270,34 @@ export async function signUpSupabase(
 }
 
 export function onSupabaseAuthStateChange(callback: (user: User | null) => void): () => void {
-  const client = getSupabaseClient();
-  if (!client) return () => {};
-  const { data } = client.auth.onAuthStateChange((_event, session) => {
-    callback(session?.user ?? null);
-  });
-  return () => data.subscription.unsubscribe();
+  let active = true;
+  let unsubscribe: (() => void) | null = null;
+
+  const attach = (client: SupabaseClient) => {
+    if (!active) return;
+    const { data } = client.auth.onAuthStateChange((_event, session) => {
+      callback(session?.user ?? null);
+    });
+    unsubscribe = () => data.subscription.unsubscribe();
+  };
+
+  const immediate = getSupabaseClient();
+  if (immediate) {
+    attach(immediate);
+  } else {
+    void getSupabaseClientAsync().then((hydrated) => {
+      if (hydrated) attach(hydrated);
+    });
+  }
+
+  return () => {
+    active = false;
+    unsubscribe?.();
+  };
 }
 
 export async function signOutSupabase(): Promise<void> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return;
   await client.auth.signOut().catch(() => {});
 }
@@ -242,7 +308,7 @@ export async function pushSaveToSupabase(
   user: User,
   save: SaveSlotRecord
 ): Promise<{ ok: boolean; error?: string }> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return { ok: false, error: 'Remote cloud sync unavailable.' };
 
   const safeHash = save.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
@@ -300,7 +366,7 @@ export async function pushSaveToSupabase(
 }
 
 export async function downloadSavePayloadFromBucket(storagePath: string): Promise<string | null> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client || !storagePath) return null;
   const { data, error } = await client.storage.from('rom-saves').download(storagePath);
   if (error || !data) return null;
@@ -313,7 +379,7 @@ export async function fetchCloudSaves(
   romHash?: string,
   hydrateBucketPayloads = false
 ): Promise<SaveSlotRecord[]> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return [];
 
   let query = client
@@ -360,7 +426,7 @@ export async function fetchCloudSaves(
 }
 
 export async function deleteCloudSave(user: User, save: SaveSlotRecord): Promise<boolean> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return false;
   const safeHash = save.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length >= 16) {
@@ -383,7 +449,7 @@ export async function pushCheatToSupabase(
   user: User,
   cheat: CloudCheatRecord
 ): Promise<{ ok: boolean; error?: string }> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return { ok: false, error: 'Cloud sync unavailable.' };
 
   const { error } = await client.from('cheats').upsert({
@@ -403,7 +469,7 @@ export async function pushCheatToSupabase(
 }
 
 export async function fetchCloudCheats(user: User, romHash?: string): Promise<CloudCheatRecord[]> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return [];
 
   let query = client.from('cheats').select('*').eq('user_id', user.id);
@@ -437,7 +503,7 @@ export async function uploadRomToRemoteBucket(
     buffer: ArrayBuffer;
   }
 ): Promise<{ ok: boolean; cloudRom?: CloudRomRecord; error?: string }> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return { ok: false, error: 'Cloud Vault service is not configured.' };
   const safeHash = params.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length < 16) return { ok: false, error: 'Invalid cartridge fingerprint.' };
@@ -508,7 +574,7 @@ export async function uploadRomToRemoteBucket(
 }
 
 export async function fetchRemoteCloudRoms(user: User): Promise<CloudRomRecord[]> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return [];
 
   const { data, error } = await client
@@ -536,7 +602,7 @@ export async function downloadRomFromRemoteBucket(
   user: User,
   romHash: string
 ): Promise<ArrayBuffer | null> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return null;
   const safeHash = romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length < 16) return null;
@@ -549,7 +615,7 @@ export async function downloadRomFromRemoteBucket(
 }
 
 export async function deleteRomFromRemoteBucket(user: User, romHash: string): Promise<void> {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClientAsync();
   if (!client) return;
   const safeHash = romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length < 16) return;

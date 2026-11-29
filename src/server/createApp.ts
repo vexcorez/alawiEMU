@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { validateCheatCode, validateSavePayload } from '../lib/emulatorLogic.ts';
 import {
   ACCEPTED_ROM_EXTENSIONS,
@@ -76,9 +77,29 @@ function safeDecodeHeader(val: string | string[] | undefined, fallback: string, 
 }
 
 function getCloudConfig(): { url: string; anonKey: string; serviceKey: string } {
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
-  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = (
+    process.env.VITE_SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/$/, '');
+  const anonKey = (
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
+  const serviceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    ''
+  ).trim();
   return { url, anonKey, serviceKey };
 }
 
@@ -93,75 +114,130 @@ function buildSafeProfileUsername(raw: string | undefined, fallback: string, use
   return `player_${userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || '001'}`;
 }
 
+function sanitizeCloudError(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw || '').replace(/supabase/gi, 'cloud database').trim();
+  return cleaned || fallback;
+}
+
+function createServerCloudClient(url: string, key: string, accessToken?: string): SupabaseClient {
+  return createClient(url, key, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+      detectSessionInUrl: false,
+    },
+    ...(accessToken
+      ? {
+          global: {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          },
+        }
+      : {}),
+  });
+}
+
 async function upsertRemoteProfileRow(params: {
-  url: string;
-  apiKey: string;
-  bearerToken: string;
+  client: SupabaseClient;
   userId: string;
   displayName: string;
   username?: string;
-}): Promise<void> {
+}): Promise<{ ok: boolean; username?: string; displayName?: string; error?: string }> {
   const cleanUsername = buildSafeProfileUsername(params.username, params.displayName, params.userId);
+  const cleanDisplayName = params.displayName.trim().slice(0, 60) || 'Player';
   const payload = {
     id: params.userId,
     username: cleanUsername,
-    display_name: params.displayName.trim().slice(0, 60) || 'Player',
+    display_name: cleanDisplayName,
     updated_at: new Date().toISOString(),
   };
 
   try {
-    const res = await fetch(`${params.url}/rest/v1/profiles?on_conflict=id`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: params.apiKey,
-        Authorization: `Bearer ${params.bearerToken}`,
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify(payload),
-    });
+    const first = await params.client
+      .from('profiles')
+      .upsert(payload, { onConflict: 'id' })
+      .select('id, username, display_name')
+      .single();
 
-    // If username collided with another account, retry once with a short unique suffix
-    if (!res.ok && res.status === 409) {
-      const suffixed = `${cleanUsername.slice(0, 17)}_${params.userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)}`;
-      await fetch(`${params.url}/rest/v1/profiles?on_conflict=id`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: params.apiKey,
-          Authorization: `Bearer ${params.bearerToken}`,
-          Prefer: 'resolution=merge-duplicates,return=minimal',
-        },
-        body: JSON.stringify({ ...payload, username: suffixed }),
-      });
+    if (!first.error && first.data?.id) {
+      return {
+        ok: true,
+        username: String(first.data.username || cleanUsername),
+        displayName: String(first.data.display_name || cleanDisplayName),
+      };
     }
-  } catch {
-    // Non-fatal fallback
+
+    const errText = `${first.error?.code || ''} ${first.error?.message || ''}`.toLowerCase();
+    // Retry once with a short unique suffix if username collided with another account
+    if (errText.includes('23505') || errText.includes('duplicate') || errText.includes('unique')) {
+      const suffixed = `${cleanUsername.slice(0, 17)}_${params.userId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)}`;
+      const retry = await params.client
+        .from('profiles')
+        .upsert({ ...payload, username: suffixed }, { onConflict: 'id' })
+        .select('id, username, display_name')
+        .single();
+      if (!retry.error && retry.data?.id) {
+        return {
+          ok: true,
+          username: String(retry.data.username || suffixed),
+          displayName: String(retry.data.display_name || cleanDisplayName),
+        };
+      }
+      return {
+        ok: false,
+        error: sanitizeCloudError(
+          retry.error?.message,
+          'Could not save your profile row in the cloud database.'
+        ),
+      };
+    }
+
+    return {
+      ok: false,
+      error: sanitizeCloudError(
+        first.error?.message,
+        'Could not save your profile row in the cloud database. Make sure the latest database migration SQL has been executed.'
+      ),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeCloudError(
+        err instanceof Error ? err.message : undefined,
+        'Could not reach the cloud database while saving your profile.'
+      ),
+    };
   }
 }
 
 async function fetchRemoteProfileRow(params: {
-  url: string;
-  apiKey: string;
-  bearerToken: string;
+  client: SupabaseClient;
   userId: string;
 }): Promise<{ username?: string; display_name?: string } | null> {
   try {
-    const res = await fetch(
-      `${params.url}/rest/v1/profiles?id=eq.${encodeURIComponent(params.userId)}&select=username,display_name&limit=1`,
-      {
-        headers: {
-          apikey: params.apiKey,
-          Authorization: `Bearer ${params.bearerToken}`,
-        },
-      }
-    );
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{ username?: string; display_name?: string }>;
-    return rows[0] ?? null;
+    const { data, error } = await params.client
+      .from('profiles')
+      .select('username, display_name')
+      .eq('id', params.userId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      username: typeof data.username === 'string' ? data.username : undefined,
+      display_name: typeof data.display_name === 'string' ? data.display_name : undefined,
+    };
   } catch {
     return null;
   }
+}
+
+interface ProvisionedCloudAccount {
+  userId?: string;
+  username?: string;
+  displayName?: string;
+  cloudSession?: { accessToken: string; refreshToken: string };
+  alreadyExists?: boolean;
+  error?: string;
 }
 
 async function provisionCloudAuthAndProfile(params: {
@@ -169,175 +245,200 @@ async function provisionCloudAuthAndProfile(params: {
   password: string;
   displayName: string;
   username?: string;
-}): Promise<{ userId?: string; alreadyExists?: boolean; error?: string }> {
+}): Promise<ProvisionedCloudAccount> {
   const { url, anonKey, serviceKey } = getCloudConfig();
-  if (!url || !url.startsWith('https://')) return {};
+  if (!url || !url.startsWith('https://') || (!serviceKey && !anonKey)) {
+    return {
+      error:
+        'Cloud database is not configured on this server yet. Add your database URL and API keys in environment variables and redeploy.',
+    };
+  }
 
-  // Path A: Admin API with service role key (instant email confirmation + guaranteed profile row)
+  let lastError: string | undefined;
+
+  // Path A: Admin API with service role / secret key (instant email confirmation + guaranteed verified profile row)
   if (serviceKey) {
     try {
-      const res = await fetch(`${url}/auth/v1/admin/users`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
+      const adminClient = createServerCloudClient(url, serviceKey);
+      const { data, error } = await adminClient.auth.admin.createUser({
+        email: params.email,
+        password: params.password,
+        email_confirm: true,
+        user_metadata: {
+          display_name: params.displayName,
+          username: params.username || undefined,
         },
-        body: JSON.stringify({
-          email: params.email,
-          password: params.password,
-          email_confirm: true,
-          user_metadata: {
-            display_name: params.displayName,
-            username: params.username || undefined,
-          },
-        }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        id?: string;
-        msg?: string;
-        message?: string;
-        error_code?: string;
-      };
-
-      if (res.ok && data.id) {
-        await upsertRemoteProfileRow({
-          url,
-          apiKey: serviceKey,
-          bearerToken: serviceKey,
-          userId: data.id,
+      if (!error && data.user?.id) {
+        const profileRes = await upsertRemoteProfileRow({
+          client: adminClient,
+          userId: data.user.id,
           displayName: params.displayName,
           username: params.username,
         });
-        return { userId: data.id };
+
+        if (!profileRes.ok) {
+          return {
+            error: `Account auth was created, but writing to the profiles table failed: ${profileRes.error}`,
+          };
+        }
+
+        let cloudSession: { accessToken: string; refreshToken: string } | undefined;
+        if (anonKey) {
+          const anonClient = createServerCloudClient(url, anonKey);
+          const signInRes = await anonClient.auth.signInWithPassword({
+            email: params.email,
+            password: params.password,
+          });
+          if (signInRes.data.session?.access_token && signInRes.data.session?.refresh_token) {
+            cloudSession = {
+              accessToken: signInRes.data.session.access_token,
+              refreshToken: signInRes.data.session.refresh_token,
+            };
+          } else if (signInRes.error) {
+            return {
+              error: sanitizeCloudError(
+                signInRes.error.message,
+                'Account was created in the database, but starting a live cloud session failed.'
+              ),
+            };
+          }
+        }
+
+        return {
+          userId: data.user.id,
+          username: profileRes.username,
+          displayName: profileRes.displayName,
+          cloudSession,
+        };
       }
 
-      const errText = `${data.error_code || ''} ${data.msg || ''} ${data.message || ''}`.toLowerCase();
-      if (res.status === 422 || errText.includes('already') || errText.includes('exists')) {
+      const rawMsg = error?.message || '';
+      const errText = `${error?.code || ''} ${rawMsg}`.toLowerCase();
+      if (error?.status === 422 || errText.includes('already') || errText.includes('exists') || errText.includes('registered')) {
         return { alreadyExists: true };
       }
-    } catch {
-      // Fall through to anon signup
+      lastError = sanitizeCloudError(rawMsg, 'Cloud auth rejected account creation.');
+    } catch (err) {
+      lastError = sanitizeCloudError(
+        err instanceof Error ? err.message : undefined,
+        'Could not reach the cloud authentication service.'
+      );
     }
   }
 
-  // Path B: Public Auth signup with anon key (creates real auth user even if service key isn't configured)
+  // Path B: Public Auth signup with anon / publishable key (requires instant session so profiles + saves actually write)
   if (anonKey) {
     try {
-      const res = await fetch(`${url}/auth/v1/signup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: anonKey,
-        },
-        body: JSON.stringify({
-          email: params.email,
-          password: params.password,
+      const anonClient = createServerCloudClient(url, anonKey);
+      const { data, error } = await anonClient.auth.signUp({
+        email: params.email,
+        password: params.password,
+        options: {
           data: {
             display_name: params.displayName,
             username: params.username || undefined,
           },
-        }),
+        },
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        id?: string;
-        user?: { id?: string };
-        access_token?: string;
-        session?: { access_token?: string };
-        msg?: string;
-        message?: string;
-        error_code?: string;
-      };
-
-      const createdId = data.user?.id || data.id;
-      const accessToken = data.session?.access_token || data.access_token;
-
-      if (res.ok && createdId) {
-        if (accessToken) {
-          await upsertRemoteProfileRow({
-            url,
-            apiKey: anonKey,
-            bearerToken: accessToken,
-            userId: createdId,
-            displayName: params.displayName,
-            username: params.username,
-          });
+      if (error) {
+        const errText = `${error.code || ''} ${error.message || ''}`.toLowerCase();
+        if (errText.includes('already') || errText.includes('registered') || errText.includes('exists')) {
+          return { alreadyExists: true };
         }
-        return { userId: createdId };
+        return { error: sanitizeCloudError(error.message, 'Cloud signup failed.') };
       }
 
-      const errText = `${data.error_code || ''} ${data.msg || ''} ${data.message || ''}`.toLowerCase();
-      if (errText.includes('already') || errText.includes('registered')) {
+      const createdUser = data.user;
+      if (createdUser && Array.isArray(createdUser.identities) && createdUser.identities.length === 0) {
         return { alreadyExists: true };
       }
-    } catch {
-      // Fall back to local account creation
+
+      if (!createdUser?.id) {
+        return { error: lastError || 'Cloud database did not return a created user ID.' };
+      }
+
+      if (!data.session?.access_token || !data.session?.refresh_token) {
+        return {
+          error:
+            'Account was registered, but email confirmation is turned on in your database auth settings and blocked instant sign-in. Disable "Confirm email" in your auth provider settings (or add the server service key in deployment environment variables) so accounts activate immediately.',
+        };
+      }
+
+      const userClient = createServerCloudClient(url, anonKey, data.session.access_token);
+      const profileRes = await upsertRemoteProfileRow({
+        client: userClient,
+        userId: createdUser.id,
+        displayName: params.displayName,
+        username: params.username,
+      });
+
+      if (!profileRes.ok) {
+        return {
+          error: `Account auth was created, but writing to the profiles table failed: ${profileRes.error}`,
+        };
+      }
+
+      return {
+        userId: createdUser.id,
+        username: profileRes.username,
+        displayName: profileRes.displayName,
+        cloudSession: {
+          accessToken: data.session.access_token,
+          refreshToken: data.session.refresh_token,
+        },
+      };
+    } catch (err) {
+      lastError = sanitizeCloudError(
+        err instanceof Error ? err.message : undefined,
+        'Could not reach the cloud authentication service.'
+      );
     }
   }
 
-  return {};
+  return { error: lastError || 'Account could not be saved to the cloud database.' };
 }
 
 async function resolveEmailByRemoteUsername(username: string): Promise<string | null> {
   const { url, anonKey, serviceKey } = getCloudConfig();
-  if (!url) return null;
+  if (!url || !url.startsWith('https://')) return null;
   const clean = username.trim().replace(/^@/, '');
   if (clean.length < 2) return null;
 
-  // Path 1: SECURITY DEFINER RPC (works even without service role key)
+  // Path 1: SECURITY DEFINER RPC (works with anon or publishable key)
   if (anonKey) {
     try {
-      const rpcRes = await fetch(`${url}/rest/v1/rpc/resolve_login_email`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: anonKey,
-          Authorization: `Bearer ${anonKey}`,
-        },
-        body: JSON.stringify({ p_identifier: clean }),
+      const anonClient = createServerCloudClient(url, anonKey);
+      const { data, error } = await anonClient.rpc('resolve_login_email', {
+        p_identifier: clean,
       });
-      if (rpcRes.ok) {
-        const resolved = (await rpcRes.json()) as string | null;
-        if (typeof resolved === 'string' && resolved.includes('@')) {
-          return resolved.trim().toLowerCase();
-        }
+      if (!error && typeof data === 'string' && data.includes('@')) {
+        return data.trim().toLowerCase();
       }
     } catch {
       // Fall through to service key lookup
     }
   }
 
-  // Path 2: Service role key lookup on public.profiles -> auth admin user
+  // Path 2: Service role / secret key lookup on public.profiles -> auth admin user
   if (!serviceKey) return null;
   const cleanHandle = clean.toLowerCase();
   if (!/^[a-z0-9_-]{2,24}$/.test(cleanHandle)) return null;
 
   try {
-    const profileRes = await fetch(
-      `${url}/rest/v1/profiles?or=(username.ilike.${encodeURIComponent(cleanHandle)},username.ilike.${encodeURIComponent(cleanHandle)}_%25,display_name.ilike.${encodeURIComponent(cleanHandle)})&select=id&limit=1`,
-      {
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-        },
-      }
-    );
-    if (!profileRes.ok) return null;
-    const rows = (await profileRes.json()) as Array<{ id?: string }>;
-    const userId = rows[0]?.id;
-    if (!userId) return null;
+    const adminClient = createServerCloudClient(url, serviceKey);
+    const { data: rows, error } = await adminClient
+      .from('profiles')
+      .select('id')
+      .or(`username.ilike.${cleanHandle},username.ilike.${cleanHandle}_%,display_name.ilike.${cleanHandle}`)
+      .limit(1);
+    if (error || !rows?.[0]?.id) return null;
 
-    const userRes = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-      },
-    });
-    if (!userRes.ok) return null;
-    const userObj = (await userRes.json()) as { email?: string };
-    return userObj.email ? userObj.email.toLowerCase() : null;
+    const { data: authData, error: authErr } = await adminClient.auth.admin.getUserById(rows[0].id);
+    if (authErr || !authData.user?.email) return null;
+    return authData.user.email.toLowerCase();
   } catch {
     return null;
   }
@@ -347,30 +448,15 @@ async function tryAutoConfirmExistingEmail(email: string): Promise<boolean> {
   const { url, serviceKey } = getCloudConfig();
   if (!url || !serviceKey) return false;
   try {
-    const listRes = await fetch(
-      `${url}/auth/v1/admin/users?filter=${encodeURIComponent(email)}&per_page=10`,
-      {
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-        },
-      }
-    );
-    if (!listRes.ok) return false;
-    const payload = (await listRes.json()) as { users?: Array<{ id: string; email?: string }> };
-    const match = payload.users?.find((u) => u.email?.toLowerCase() === email.toLowerCase());
+    const adminClient = createServerCloudClient(url, serviceKey);
+    const { data, error } = await adminClient.auth.admin.listUsers({ page: 1, perPage: 100 });
+    if (error || !data?.users) return false;
+    const match = data.users.find((u) => u.email?.toLowerCase() === email.toLowerCase());
     if (!match?.id) return false;
-
-    const patchRes = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(match.id)}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-      },
-      body: JSON.stringify({ email_confirm: true }),
+    const { error: updateErr } = await adminClient.auth.admin.updateUserById(match.id, {
+      email_confirm: true,
     });
-    return patchRes.ok;
+    return !updateErr;
   } catch {
     return false;
   }
@@ -383,6 +469,7 @@ async function tryVerifyExternalPasswordLogin(
 ): Promise<{
   user?: ReturnType<typeof upsertExternalAccount>['user'];
   token?: string;
+  cloudSession?: { accessToken: string; refreshToken: string };
   error?: string;
 } | null> {
   const { url, anonKey, serviceKey } = getCloudConfig();
@@ -391,94 +478,90 @@ async function tryVerifyExternalPasswordLogin(
   let email = identifier.trim().toLowerCase();
   if (!email.includes('@')) {
     const resolved = await resolveEmailByRemoteUsername(email);
-    if (!resolved) return null;
+    if (!resolved) {
+      return { error: 'Invalid email, username, or password.' };
+    }
     email = resolved;
   }
 
-  const attemptPasswordGrant = async () => {
-    const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: anonKey,
-      },
-      body: JSON.stringify({ email, password }),
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      access_token?: string;
-      error_description?: string;
-      msg?: string;
-      error_code?: string;
-      user?: {
-        id?: string;
-        email?: string;
-        user_metadata?: { display_name?: string; username?: string };
-      };
-    };
-    return { ok: res.ok, body };
-  };
-
   try {
-    let grant = await attemptPasswordGrant();
+    const anonClient = createServerCloudClient(url, anonKey);
+    let signInRes = await anonClient.auth.signInWithPassword({ email, password });
 
     // Auto-heal older accounts stuck in unconfirmed state if service role key is present
-    const errText = `${grant.body.error_code || ''} ${grant.body.error_description || ''} ${grant.body.msg || ''}`.toLowerCase();
-    if (!grant.ok && errText.includes('confirm')) {
+    const errText = `${signInRes.error?.code || ''} ${signInRes.error?.message || ''}`.toLowerCase();
+    if (signInRes.error && errText.includes('confirm')) {
       const confirmed = await tryAutoConfirmExistingEmail(email);
       if (confirmed) {
-        grant = await attemptPasswordGrant();
+        signInRes = await anonClient.auth.signInWithPassword({ email, password });
       } else {
         return {
           error:
-            'Your account email has not been confirmed yet. Check your inbox or confirm it in your account settings.',
+            'Your account email has not been confirmed yet. Confirm your email or disable email confirmation in your database auth settings.',
         };
       }
     }
 
-    if (!grant.ok || !grant.body.user?.id || !grant.body.user?.email) return null;
-    const data = grant.body;
-    const user = data.user!;
-    const userId = user.id!;
+    if (signInRes.error || !signInRes.data.user?.id || !signInRes.data.user?.email || !signInRes.data.session) {
+      return {
+        error: sanitizeCloudError(signInRes.error?.message, 'Invalid email, username, or password.'),
+      };
+    }
+
+    const user = signInRes.data.user;
+    const session = signInRes.data.session;
+    const userId = user.id;
     const userEmail = user.email!;
 
-    const tokenForProfile = data.access_token || serviceKey;
-    const keyForProfile = data.access_token ? anonKey : serviceKey;
-    const profileRow = tokenForProfile
-      ? await fetchRemoteProfileRow({
-          url,
-          apiKey: keyForProfile,
-          bearerToken: tokenForProfile,
-          userId,
-        })
-      : null;
+    const profileClient = serviceKey
+      ? createServerCloudClient(url, serviceKey)
+      : createServerCloudClient(url, anonKey, session.access_token);
 
+    const profileRow = await fetchRemoteProfileRow({ client: profileClient, userId });
+    const meta = (user.user_metadata ?? {}) as { display_name?: string; username?: string };
     const resolvedDisplayName =
-      profileRow?.display_name ||
-      user.user_metadata?.display_name ||
-      userEmail.split('@')[0] ||
-      'Player';
-    const resolvedUsername = profileRow?.username || user.user_metadata?.username;
+      profileRow?.display_name || meta.display_name || userEmail.split('@')[0] || 'Player';
+    const resolvedUsername = profileRow?.username || meta.username;
 
-    if (!profileRow && tokenForProfile) {
-      await upsertRemoteProfileRow({
-        url,
-        apiKey: keyForProfile,
-        bearerToken: tokenForProfile,
+    let finalUsername = resolvedUsername;
+    let finalDisplayName = resolvedDisplayName;
+
+    if (!profileRow) {
+      const ensured = await upsertRemoteProfileRow({
+        client: profileClient,
         userId,
         displayName: resolvedDisplayName,
         username: resolvedUsername,
       });
+      if (ensured.ok) {
+        finalUsername = ensured.username || resolvedUsername;
+        finalDisplayName = ensured.displayName || resolvedDisplayName;
+      }
     }
 
-    return upsertExternalAccount({
+    const bridged = upsertExternalAccount({
       externalId: userId,
       email: userEmail,
-      displayName: resolvedDisplayName,
-      username: resolvedUsername,
+      displayName: finalDisplayName,
+      username: finalUsername,
       deviceLabel,
     });
-  } catch {
-    return null;
+
+    return {
+      user: bridged.user,
+      token: bridged.token,
+      cloudSession: {
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token,
+      },
+    };
+  } catch (err) {
+    return {
+      error: sanitizeCloudError(
+        err instanceof Error ? err.message : undefined,
+        'Could not reach the cloud authentication service.'
+      ),
+    };
   }
 }
 
@@ -496,16 +579,37 @@ export function createApp(): express.Express {
     next();
   });
 
-  // Health endpoint (never exposes secrets or backend vendor branding)
+  // Health endpoint (never exposes secret values or backend vendor branding)
   app.get('/api/health', (_req, res) => {
+    const { url, anonKey, serviceKey } = getCloudConfig();
+    const urlConfigured = Boolean(url.startsWith('https://'));
+    const anonKeyConfigured = anonKey.length > 16;
+    const serviceKeyConfigured = serviceKey.length > 16;
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      cloudSyncReady: true,
+      urlConfigured,
+      anonKeyConfigured,
+      serviceKeyConfigured,
+      cloudSyncReady: Boolean(urlConfigured && anonKeyConfigured),
+      adminProvisioningReady: Boolean(urlConfigured && serviceKeyConfigured),
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Instant account creation synced with remote auth + profile storage for cross-device login
+  // Public runtime cloud endpoint & publishable key (never exposes secret/service role key)
+  app.get('/api/runtime-config', (_req, res) => {
+    const { url, anonKey } = getCloudConfig();
+    const configured = Boolean(url.startsWith('https://') && anonKey.length > 16);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured,
+      endpoint: configured ? url : '',
+      publicKey: configured ? anonKey : '',
+    });
+  });
+
+  // Account creation strictly verified against remote cloud Auth + public.profiles (never creates ghost local-only accounts)
   app.post('/api/auth/signup', async (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -527,6 +631,18 @@ export function createApp(): express.Express {
       return;
     }
 
+    const { url, anonKey, serviceKey } = getCloudConfig();
+    const hasRemoteCloud = Boolean(url.startsWith('https://') && (serviceKey.length > 16 || anonKey.length > 16));
+
+    // NEVER silently create a local/ephemeral ghost account when cloud database credentials are missing
+    if (!hasRemoteCloud) {
+      res.status(503).json({
+        error:
+          'Cloud account storage is not configured on this server yet. Add your cloud database URL and API keys to environment variables and redeploy.',
+      });
+      return;
+    }
+
     const provisioned = await provisionCloudAuthAndProfile({
       email,
       password,
@@ -541,12 +657,21 @@ export function createApp(): express.Express {
       return;
     }
 
+    if (!provisioned.userId) {
+      res.status(502).json({
+        error:
+          provisioned.error ||
+          'Could not save your account in the cloud database. Verify your environment keys and database migration.',
+      });
+      return;
+    }
+
     const result = createAccount({
       id: provisioned.userId,
       email,
       password,
-      displayName,
-      username,
+      displayName: provisioned.displayName || displayName,
+      username: provisioned.username || username,
       deviceLabel,
     });
     if (result.error || !result.user || !result.token) {
@@ -557,6 +682,7 @@ export function createApp(): express.Express {
     res.status(201).json({
       user: result.user,
       token: result.token,
+      cloudSession: provisioned.cloudSession,
       newlyUnlocked: result.newlyUnlocked ?? [],
     });
   });
@@ -572,28 +698,29 @@ export function createApp(): express.Express {
     const password = typeof body.password === 'string' ? body.password : '';
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
 
-    // Prioritize remote cloud auth verification so cross-device accounts always resolve their real UUID & profile
-    const external = await tryVerifyExternalPasswordLogin(identifier, password, deviceLabel);
-    if (external?.user && external?.token) {
-      res.json({ user: external.user, token: external.token });
+    const { url, anonKey } = getCloudConfig();
+    const hasRemoteCloud = Boolean(url.startsWith('https://') && anonKey.length > 16);
+
+    if (!hasRemoteCloud) {
+      res.status(503).json({
+        error:
+          'Cloud account storage is not configured on this server yet. Add your cloud database URL and API keys to environment variables and redeploy.',
+      });
       return;
     }
 
-    const result = authenticateAccount({ identifier, password, deviceLabel });
-    if (result.user && result.token) {
-      // Backfill remote auth & profile for older local-only accounts so cross-device login works next time
-      void provisionCloudAuthAndProfile({
-        email: result.user.email,
-        password,
-        displayName: result.user.displayName,
-        username: result.user.username,
-      }).catch(() => {});
-      res.json({ user: result.user, token: result.token });
+    const external = await tryVerifyExternalPasswordLogin(identifier, password, deviceLabel);
+    if (external?.user && external?.token) {
+      res.json({
+        user: external.user,
+        token: external.token,
+        cloudSession: external.cloudSession,
+      });
       return;
     }
 
     res.status(401).json({
-      error: external?.error || result.error || 'Invalid email, username, or password.',
+      error: external?.error || 'Invalid email, username, or password.',
     });
   });
 
@@ -602,7 +729,7 @@ export function createApp(): express.Express {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
     const deviceLabel = typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
-    const { url, anonKey } = getCloudConfig();
+    const { url, anonKey, serviceKey } = getCloudConfig();
 
     if (!accessToken || !url || !anonKey) {
       res.status(401).json({ error: 'Authentication session could not be verified.' });
@@ -610,56 +737,46 @@ export function createApp(): express.Express {
     }
 
     try {
-      const verifyRes = await fetch(`${url}/auth/v1/user`, {
-        headers: {
-          apikey: anonKey,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
-      if (!verifyRes.ok) {
+      const userClient = createServerCloudClient(url, anonKey, accessToken);
+      const { data: authData, error: authError } = await userClient.auth.getUser(accessToken);
+      const userData = authData?.user;
+      if (authError || !userData?.id || !userData?.email) {
         res.status(401).json({ error: 'Invalid session token.' });
         return;
       }
-      const userData = (await verifyRes.json()) as {
-        id?: string;
-        email?: string;
-        user_metadata?: { display_name?: string; username?: string };
-      };
-      if (!userData.id || !userData.email) {
-        res.status(401).json({ error: 'Incomplete account identity.' });
-        return;
-      }
 
+      const profileClient = serviceKey ? createServerCloudClient(url, serviceKey) : userClient;
       const profileRow = await fetchRemoteProfileRow({
-        url,
-        apiKey: anonKey,
-        bearerToken: accessToken,
+        client: profileClient,
         userId: userData.id,
       });
 
+      const meta = (userData.user_metadata ?? {}) as { display_name?: string; username?: string };
       const resolvedDisplayName =
-        profileRow?.display_name ||
-        userData.user_metadata?.display_name ||
-        userData.email.split('@')[0] ||
-        'Player';
-      const resolvedUsername = profileRow?.username || userData.user_metadata?.username;
+        profileRow?.display_name || meta.display_name || userData.email.split('@')[0] || 'Player';
+      const resolvedUsername = profileRow?.username || meta.username;
+
+      let finalDisplayName = resolvedDisplayName;
+      let finalUsername = resolvedUsername;
 
       if (!profileRow) {
-        await upsertRemoteProfileRow({
-          url,
-          apiKey: anonKey,
-          bearerToken: accessToken,
+        const ensured = await upsertRemoteProfileRow({
+          client: profileClient,
           userId: userData.id,
           displayName: resolvedDisplayName,
           username: resolvedUsername,
         });
+        if (ensured.ok) {
+          finalDisplayName = ensured.displayName || resolvedDisplayName;
+          finalUsername = ensured.username || resolvedUsername;
+        }
       }
 
       const bridged = upsertExternalAccount({
         externalId: userData.id,
         email: userData.email,
-        displayName: resolvedDisplayName,
-        username: resolvedUsername,
+        displayName: finalDisplayName,
+        username: finalUsername,
         deviceLabel,
       });
       res.json(bridged);
@@ -684,7 +801,7 @@ export function createApp(): express.Express {
   });
 
   // Profile, privacy, hardware & companion updates
-  app.patch('/api/me/profile', (req, res) => {
+  app.patch('/api/me/profile', async (req, res) => {
     const userId = getAuthenticatedUserId(req);
     if (!userId) {
       res.status(401).json({ error: 'Sign in required.' });
@@ -695,6 +812,16 @@ export function createApp(): express.Express {
     if (result.error) {
       res.status(400).json({ error: result.error });
       return;
+    }
+    const { url, serviceKey } = getCloudConfig();
+    if (result.user && url.startsWith('https://') && serviceKey.length > 16) {
+      const adminClient = createServerCloudClient(url, serviceKey);
+      await upsertRemoteProfileRow({
+        client: adminClient,
+        userId: result.user.id,
+        displayName: result.user.displayName,
+        username: result.user.username,
+      });
     }
     res.json(result);
   });

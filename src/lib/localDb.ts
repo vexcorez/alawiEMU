@@ -24,10 +24,10 @@ import {
   deleteCloudSave,
   deleteRomFromRemoteBucket,
   downloadRomFromRemoteBucket,
+  ensureCloudConfigured,
   fetchCloudCheats,
   fetchCloudSaves,
   getCurrentSupabaseUser,
-  isSupabaseConfigured,
   pushCheatToSupabase,
   pushSaveToSupabase,
   uint8ArrayToBase64,
@@ -210,7 +210,7 @@ export async function syncRomToCloudVault(
   let cloudRom: CloudRomRecord | undefined;
   let lastError: string | undefined;
 
-  if (isSupabaseConfigured) {
+  if (await ensureCloudConfigured()) {
     const remoteUser = await getCurrentSupabaseUser();
     if (!remoteUser) {
       return {

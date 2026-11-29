@@ -19,14 +19,15 @@ import { detectDeviceLabel } from '../lib/localDb';
 import {
   bridgeExternalSession,
   loginPlatformAccount,
+  setAuthToken,
   signupPlatformAccount,
 } from '../lib/platformApi';
 import type { PlatformUser } from '../lib/platformTypes';
 import {
-  isSupabaseConfigured,
+  ensureCloudConfigured,
+  setSupabaseSession,
   signInSupabase,
   signInSupabaseWithIdentifier,
-  signUpSupabase,
 } from '../lib/supabase';
 import { DinoSprite } from './DinoSprite';
 import { RevealBlock, TactileButton } from './MotionPrimitives';
@@ -117,30 +118,56 @@ export const AuthView: React.FC<AuthViewProps> = ({
           deviceLabel,
         });
         if (res.error || !res.user) {
+          setAuthToken(null);
           setError(res.error || 'Could not create your alawiEMU account.');
           return;
         }
 
-        if (isSupabaseConfigured) {
+        const cloudReady = await ensureCloudConfigured();
+        if (!cloudReady) {
+          setAuthToken(null);
+          setError(
+            'Cloud database client is not configured on this deployment yet. Verify your database URL and public API key in environment variables and redeploy.'
+          );
+          return;
+        }
+
+        let cloudActivated = false;
+        let cloudErr: string | null = null;
+
+        if (res.cloudSession?.accessToken && res.cloudSession?.refreshToken) {
+          const applied = await setSupabaseSession(
+            res.cloudSession.accessToken,
+            res.cloudSession.refreshToken
+          ).catch(() => ({ user: null, error: 'Could not activate cloud session.' }));
+          cloudActivated = Boolean(applied.user);
+          cloudErr = applied.error;
+        }
+
+        if (!cloudActivated) {
           const cloudSignIn = await signInSupabase(trimmedEmail, password).catch(() => ({
             user: null,
             accessToken: null,
-            error: 'Sign-in failed',
+            error: 'Could not start a live cloud session.',
           }));
-          if (!cloudSignIn.user) {
-            await signUpSupabase(
-              trimmedEmail,
-              password,
-              displayName.trim(),
-              res.user.username
-            ).catch(() => {});
-          }
+          cloudActivated = Boolean(cloudSignIn.user && cloudSignIn.accessToken);
+          cloudErr = cloudSignIn.error || cloudErr;
+        }
+
+        if (!cloudActivated) {
+          setAuthToken(null);
+          setError(
+            cloudErr ||
+              'Your account was not verified in the cloud database session. Check your database auth settings and try again.'
+          );
+          return;
         }
 
         onAuthSuccess(res.user, res.newlyUnlocked);
         onNavigate('/library');
       } else {
-        if (isSupabaseConfigured) {
+        const cloudReady = await ensureCloudConfigured();
+        if (cloudReady) {
           const directCloud = await signInSupabaseWithIdentifier(trimmedEmail, password).catch(() => ({
             user: null,
             accessToken: null,
@@ -162,13 +189,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
           deviceLabel,
         });
         if (res.error || !res.user) {
+          setAuthToken(null);
           setError(res.error || 'Invalid email, username, or password.');
           return;
         }
-        const loginEmail = res.user.email || (trimmedEmail.includes('@') ? trimmedEmail : '');
-        if (isSupabaseConfigured && loginEmail) {
-          await signInSupabase(loginEmail, password).catch(() => {});
+
+        if (cloudReady) {
+          let cloudActivated = false;
+          if (res.cloudSession?.accessToken && res.cloudSession?.refreshToken) {
+            const applied = await setSupabaseSession(
+              res.cloudSession.accessToken,
+              res.cloudSession.refreshToken
+            ).catch(() => ({ user: null, error: null }));
+            cloudActivated = Boolean(applied.user);
+          }
+          if (!cloudActivated) {
+            const loginEmail = res.user.email || (trimmedEmail.includes('@') ? trimmedEmail : '');
+            if (loginEmail) {
+              const signed = await signInSupabase(loginEmail, password).catch(() => ({
+                user: null,
+                accessToken: null,
+                error: null,
+              }));
+              cloudActivated = Boolean(signed.user);
+            }
+          }
+          if (!cloudActivated) {
+            setAuthToken(null);
+            setError('Could not establish a live cloud sync session. Check your credentials and try again.');
+            return;
+          }
         }
+
         onAuthSuccess(res.user);
         onNavigate('/library');
       }

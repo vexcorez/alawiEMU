@@ -93,34 +93,54 @@ export interface ExplorePayload {
   totalMilestoneDefs: number;
 }
 
+export interface CloudSessionTokens {
+  accessToken: string;
+  refreshToken: string;
+}
+
 export async function signupPlatformAccount(params: {
   email: string;
   password: string;
   displayName: string;
   username?: string;
   deviceLabel?: string;
-}): Promise<{ user?: PlatformUser; newlyUnlocked?: string[]; error?: string }> {
-  const res = await apiRequest<{ user: PlatformUser; token: string; newlyUnlocked: string[] }>(
-    '/api/auth/signup',
-    { method: 'POST', body: params }
-  );
+}): Promise<{
+  user?: PlatformUser;
+  newlyUnlocked?: string[];
+  cloudSession?: CloudSessionTokens;
+  error?: string;
+}> {
+  const res = await apiRequest<{
+    user: PlatformUser;
+    token: string;
+    newlyUnlocked: string[];
+    cloudSession?: CloudSessionTokens;
+  }>('/api/auth/signup', { method: 'POST', body: params });
   if (res.error || !res.data) return { error: res.error || 'Could not create account.' };
   setAuthToken(res.data.token);
-  return { user: res.data.user, newlyUnlocked: res.data.newlyUnlocked };
+  return {
+    user: res.data.user,
+    newlyUnlocked: res.data.newlyUnlocked,
+    cloudSession: res.data.cloudSession,
+  };
 }
 
 export async function loginPlatformAccount(params: {
   identifier: string;
   password: string;
   deviceLabel?: string;
-}): Promise<{ user?: PlatformUser; error?: string }> {
-  const res = await apiRequest<{ user: PlatformUser; token: string }>('/api/auth/login', {
+}): Promise<{ user?: PlatformUser; cloudSession?: CloudSessionTokens; error?: string }> {
+  const res = await apiRequest<{
+    user: PlatformUser;
+    token: string;
+    cloudSession?: CloudSessionTokens;
+  }>('/api/auth/login', {
     method: 'POST',
     body: params,
   });
   if (res.error || !res.data) return { error: res.error || 'Invalid credentials.' };
   setAuthToken(res.data.token);
-  return { user: res.data.user };
+  return { user: res.data.user, cloudSession: res.data.cloudSession };
 }
 
 export async function bridgeExternalSession(
