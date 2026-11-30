@@ -25,6 +25,7 @@ export type AppRoute =
   | 'stats'
   | 'community'
   | 'explore'
+  | 'party'
   | 'profile'
   | 'settings'
   | 'how-it-works'

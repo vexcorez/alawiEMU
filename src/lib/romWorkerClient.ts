@@ -1,0 +1,152 @@
+import { computeFastChecksum, detectRomSystem } from './emulatorLogic';
+import { cleanNoIntroTitle } from './romSanitizer';
+import type { SystemId } from './systems';
+
+export interface RomInspectResult {
+  romHash: string;
+  systemId: SystemId;
+  detectedTitle: string;
+  regionHint: string;
+  confidence: 'header' | 'extension' | 'fallback';
+}
+
+export interface RomProgressEvent {
+  stage: string;
+  percent: number;
+}
+
+interface PendingJob<T> {
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+  onProgress?: (event: RomProgressEvent) => void;
+}
+
+let workerInstance: Worker | null = null;
+const pendingJobs = new Map<string, PendingJob<unknown>>();
+let jobSeq = 0;
+
+function getWorker(): Worker | null {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
+  if (!workerInstance) {
+    try {
+      workerInstance = new Worker(new URL('../workers/romWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workerInstance.onmessage = (event: MessageEvent) => {
+        const msg = event.data;
+        if (!msg || !msg.requestId) return;
+        const job = pendingJobs.get(msg.requestId);
+        if (!job) return;
+        if (msg.type === 'progress') {
+          job.onProgress?.({ stage: msg.stage, percent: msg.percent });
+        } else if (msg.type === 'result') {
+          pendingJobs.delete(msg.requestId);
+          job.resolve(msg.payload);
+        } else if (msg.type === 'error') {
+          pendingJobs.delete(msg.requestId);
+          job.reject(new Error(msg.error || 'Worker failure'));
+        }
+      };
+      workerInstance.onerror = () => {
+        // Fallback gracefully to main thread if worker fails to load
+        for (const [, job] of pendingJobs) {
+          job.reject(new Error('Worker unavailable'));
+        }
+        pendingJobs.clear();
+        workerInstance = null;
+      };
+    } catch {
+      workerInstance = null;
+    }
+  }
+  return workerInstance;
+}
+
+function runWorkerJob<T>(
+  message: Record<string, unknown>,
+  onProgress?: (event: RomProgressEvent) => void
+): Promise<T> {
+  const worker = getWorker();
+  if (!worker) {
+    return Promise.reject(new Error('Worker unavailable'));
+  }
+  const requestId = `job_${Date.now().toString(36)}_${++jobSeq}`;
+  return new Promise<T>((resolve, reject) => {
+    pendingJobs.set(requestId, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+      onProgress,
+    });
+    worker.postMessage({ ...message, requestId });
+  });
+}
+
+export async function inspectRomInWorker(
+  filename: string,
+  fileSize: number,
+  buffer: ArrayBuffer,
+  onProgress?: (event: RomProgressEvent) => void
+): Promise<RomInspectResult> {
+  try {
+    return await runWorkerJob<RomInspectResult>(
+      {
+        type: 'inspect-rom',
+        filename,
+        fileSize,
+        buffer,
+      },
+      onProgress
+    );
+  } catch {
+    // Main-thread fallback
+    onProgress?.({ stage: 'Scanning cartridge header...', percent: 35 });
+    const headerSlice = new Uint8Array(buffer.slice(0, Math.min(buffer.byteLength, 512)));
+    const detected = detectRomSystem(filename, headerSlice);
+
+    onProgress?.({ stage: 'Computing SHA-256 fingerprint...', percent: 75 });
+    let romHash: string;
+    try {
+      const sample = buffer.byteLength > 2 * 1024 * 1024 ? buffer.slice(0, 2 * 1024 * 1024) : buffer;
+      const digest = await crypto.subtle.digest('SHA-256', sample);
+      romHash = Array.from(new Uint8Array(digest))
+        .slice(0, 16)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      romHash = computeFastChecksum(headerSlice) + fileSize.toString(16);
+    }
+
+    onProgress?.({ stage: 'Cartridge verified', percent: 100 });
+    return {
+      romHash,
+      systemId: detected.systemId,
+      detectedTitle: cleanNoIntroTitle(detected.detectedTitle || filename),
+      regionHint: detected.regionHint,
+      confidence: detected.headerValid ? 'header' : 'extension',
+    };
+  }
+}
+
+export async function hashSaveBytesInWorker(bytes: Uint8Array): Promise<string> {
+  try {
+    const res = await runWorkerJob<{ digest: string }>({
+      type: 'hash-buffer',
+      bytes,
+    });
+    return res.digest;
+  } catch {
+    return computeFastChecksum(bytes);
+  }
+}
+
+export async function compressSaveBytesInWorker(bytes: Uint8Array): Promise<Uint8Array> {
+  try {
+    const res = await runWorkerJob<{ bytes: Uint8Array }>({
+      type: 'gzip-compress',
+      bytes,
+    });
+    return res.bytes;
+  } catch {
+    return bytes;
+  }
+}

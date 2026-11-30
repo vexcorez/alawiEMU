@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Save,
   Settings2,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -47,17 +48,44 @@ import {
   type RomEntry,
 } from '../lib/localDb';
 import { postGameSession } from '../lib/platformApi';
-import type { UserAchievementRecord } from '../lib/platformTypes';
-import type { CloudCheatRecord } from '../lib/supabase';
+import {
+  DEFAULT_COMPANION_CONFIG,
+  type CompanionConfig,
+  type CompanionMood,
+  type PlatformUser,
+  type UserAchievementRecord,
+} from '../lib/platformTypes';
+import { detectPokemonRom } from '../lib/pokemonRam';
+import { playCartridgeBootSound } from '../lib/retroAudio';
+import {
+  getCurrentSupabaseUser,
+  publishSupabaseActivityPost,
+  type CloudCheatRecord,
+} from '../lib/supabase';
 import { CONSOLE_SYSTEMS, type CheatFormat } from '../lib/systems';
+import type { CrowdModifierType, PartyRealtimeSession } from '../lib/webrtcParty';
+import { DinoSprite } from './DinoSprite';
+import {
+  ChiptuneOscilloscope,
+  PartyCoopPanel,
+  RamXRayPanel,
+  SoulLinkPanel,
+  type FrozenRamEntry,
+  type LivePartyMon,
+  type RamCandidate,
+} from './EmulatorAdvancedPanels';
 import { CartridgeInsertFrame, SlideDrawer, TactileButton } from './MotionPrimitives';
 
-type DrawerTab = 'saves' | 'cheats' | 'settings';
+type DrawerTab = 'saves' | 'cheats' | 'xray' | 'soullink' | 'party' | 'settings';
 type AspectMode = 'native' | '4:3' | '16:9' | 'stretch';
 
 interface EmulatorStageProps {
   rom: RomEntry;
   performancePreset: PerformancePreset;
+  currentUser?: PlatformUser | null;
+  companionConfig?: CompanionConfig;
+  initialPartyCode?: string | null;
+  initialCheckpointBase64?: string | null;
   onChangePreset: (preset: PerformancePreset) => void;
   onBack: () => void;
   onRomCached?: () => void;
@@ -65,6 +93,11 @@ interface EmulatorStageProps {
   onAchievementsUnlocked: (records?: UserAchievementRecord[]) => void;
   onGamepadDetected: () => void;
   onCheatsCountChange: (count: number) => void;
+  onRamScanPerformed?: () => void;
+  onSoulLinkUpdated?: () => void;
+  onPartySessionStarted?: () => void;
+  onCheckpointShared?: () => void;
+  onCommunityCheatPublished?: () => void;
 }
 
 function buildCoreIframeHtml(params: {
@@ -477,6 +510,136 @@ function buildCoreIframeHtml(params: {
               error: (err && err.message) ? err.message : 'Could not load in-game save.'
             });
           }
+          return;
+        }
+
+        // --- V2 Bridge: HEAPU8 RAM X-Ray Scanner, Live Poke & Freeze ---
+        if (msg.type === 'alawi:cmd-ram-scan') {
+          try {
+            var gmScan = getGM();
+            var heap = gmScan && gmScan.Module && gmScan.Module.HEAPU8 ? gmScan.Module.HEAPU8 : null;
+            if (!heap || !heap.length) {
+              postToHost('alawi:ram-scan-result', { addresses: [], totalMatches: 0, heapLength: 0 });
+              return;
+            }
+            var width = msg.byteWidth === 2 ? 2 : 1;
+            var targetVal = Number(msg.value) || 0;
+            var mode = msg.mode || 'exact';
+            var prev = Array.isArray(msg.prevCandidates) ? msg.prevCandidates : [];
+            var readAt = function (addr) {
+              return width === 2 ? (heap[addr] | (heap[addr + 1] << 8)) : heap[addr];
+            };
+            var matches = [];
+            var total = 0;
+            if (prev.length > 0 && !msg.reset) {
+              for (var pIdx = 0; pIdx < prev.length; pIdx++) {
+                var item = prev[pIdx];
+                if (!item || item.addr < 0 || item.addr + width > heap.length) continue;
+                var curV = readAt(item.addr);
+                var okMatch = false;
+                if (mode === 'exact') okMatch = curV === targetVal;
+                else if (mode === 'decreased') okMatch = targetVal > 0 ? (item.value - curV === targetVal) : (curV < item.value);
+                else if (mode === 'increased') okMatch = targetVal > 0 ? (curV - item.value === targetVal) : (curV > item.value);
+                if (okMatch) {
+                  total++;
+                  if (matches.length < 4000) matches.push({ addr: item.addr, value: curV });
+                }
+              }
+            } else {
+              var scanLimit = Math.min(heap.length - width, 2 * 1024 * 1024);
+              for (var a = 0; a < scanLimit; a += width) {
+                var v = readAt(a);
+                if (v === targetVal) {
+                  total++;
+                  if (matches.length < 4000) matches.push({ addr: a, value: v });
+                }
+              }
+            }
+            postToHost('alawi:ram-scan-result', {
+              addresses: matches,
+              totalMatches: total,
+              heapLength: heap.length
+            });
+          } catch (e) {
+            postToHost('alawi:ram-scan-result', { addresses: [], totalMatches: 0, heapLength: 0 });
+          }
+          return;
+        }
+
+        if (msg.type === 'alawi:cmd-ram-write') {
+          try {
+            var gmW = getGM();
+            var heapW = gmW && gmW.Module && gmW.Module.HEAPU8 ? gmW.Module.HEAPU8 : null;
+            if (heapW && typeof msg.addr === 'number' && msg.addr >= 0 && msg.addr + 1 < heapW.length) {
+              var wVal = Number(msg.value) || 0;
+              heapW[msg.addr] = wVal & 0xff;
+              if (msg.byteWidth === 2) {
+                heapW[msg.addr + 1] = (wVal >>> 8) & 0xff;
+              }
+            }
+          } catch (e) {}
+          return;
+        }
+
+        if (msg.type === 'alawi:cmd-ram-freeze') {
+          window.__alawiFrozen = Array.isArray(msg.frozen) ? msg.frozen : [];
+          if (!window.__alawiFreezeTimer && window.__alawiFrozen.length > 0) {
+            window.__alawiFreezeTimer = setInterval(function () {
+              var list = window.__alawiFrozen || [];
+              if (!list.length) return;
+              var gmF = getGM();
+              var heapF = gmF && gmF.Module && gmF.Module.HEAPU8 ? gmF.Module.HEAPU8 : null;
+              if (!heapF) return;
+              for (var fi = 0; fi < list.length; fi++) {
+                var f = list[fi];
+                if (f.addr >= 0 && f.addr + 1 < heapF.length) {
+                  heapF[f.addr] = f.value & 0xff;
+                  if (f.byteWidth === 2) heapF[f.addr + 1] = (f.value >>> 8) & 0xff;
+                }
+              }
+            }, 100);
+          }
+          return;
+        }
+
+        // --- V2 Bridge: Pokémon Live Party RAM Reader (Gen 1-5) ---
+        if (msg.type === 'alawi:cmd-read-pokemon') {
+          try {
+            var gmP = getGM();
+            var heapP = gmP && gmP.Module && gmP.Module.HEAPU8 ? gmP.Module.HEAPU8 : null;
+            if (!heapP) return;
+            var stride = Number(msg.stride) || 100;
+            var offsets = Array.isArray(msg.structOffsets) ? msg.structOffsets : [];
+            var partyOut = [];
+            for (var oi = 0; oi < offsets.length && partyOut.length === 0; oi++) {
+              var base = offsets[oi];
+              if (base <= 0 || base + stride * 6 >= heapP.length) continue;
+              var temp = [];
+              for (var slot = 0; slot < 6; slot++) {
+                var off = base + slot * stride;
+                var sp = heapP[off] | (heapP[off + 1] << 8);
+                var lv = stride === 100 ? heapP[off + 84] : heapP[off + 33];
+                var hp = stride === 100 ? (heapP[off + 86] | (heapP[off + 87] << 8)) : (heapP[off + 1] << 8) | heapP[off + 2];
+                var mhp = stride === 100 ? (heapP[off + 88] | (heapP[off + 89] << 8)) : (heapP[off + 34] << 8) | heapP[off + 35];
+                if (sp > 0 && sp <= 721 && lv > 0 && lv <= 100 && mhp > 0 && mhp <= 999 && hp <= mhp) {
+                  temp.push({ speciesId: sp, level: lv, hp: hp, maxHp: mhp });
+                }
+              }
+              if (temp.length > 0) partyOut = temp;
+            }
+            postToHost('alawi:pokemon-party', { party: partyOut });
+          } catch (e) {}
+          return;
+        }
+
+        // --- V2 Bridge: WebRTC Player 2 Controller Input ---
+        if (msg.type === 'alawi:cmd-p2-input') {
+          try {
+            var gm2 = getGM();
+            if (gm2 && typeof gm2.simulateInput === 'function') {
+              gm2.simulateInput(1, Number(msg.keyIndex) || 0, msg.pressed ? 1 : 0);
+            }
+          } catch (e) {}
         }
       });
     })();
@@ -489,6 +652,10 @@ function buildCoreIframeHtml(params: {
 export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   rom,
   performancePreset,
+  currentUser = null,
+  companionConfig = DEFAULT_COMPANION_CONFIG,
+  initialPartyCode = null,
+  initialCheckpointBase64 = null,
   onChangePreset,
   onBack,
   onRomCached,
@@ -496,23 +663,63 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   onAchievementsUnlocked,
   onGamepadDetected,
   onCheatsCountChange,
+  onRamScanPerformed,
+  onSoulLinkUpdated,
+  onPartySessionStarted,
+  onCheckpointShared,
+  onCommunityCheatPublished,
 }) => {
   const sys = CONSOLE_SYSTEMS[rom.systemId];
   const perfConfig = getPerformancePresetConfig(performancePreset);
+  const pokemonProfile = useMemo(
+    () => detectPokemonRom(rom.title, rom.systemId),
+    [rom.title, rom.systemId]
+  );
 
   const [shader, setShader] = useState<ShaderMode>(perfConfig.recommendedShader);
   const [aspectMode, setAspectMode] = useState<AspectMode>('native');
   const [immersiveMode, setImmersiveMode] = useState(false);
-  const [activeTab, setActiveTab] = useState<DrawerTab>('saves');
+  const [activeTab, setActiveTab] = useState<DrawerTab>(
+    initialPartyCode ? 'party' : pokemonProfile.isPokemon ? 'soullink' : 'saves'
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
   const [sessionSeconds, setSessionSeconds] = useState(0);
 
+  // Mechanical Boot Theatre
+  const [bootTheatreVisible, setBootTheatreVisible] = useState(true);
+
+  // Toggleable In-Player Rex PIP + Mood Engine (idle sleep, Quick Load spam sweat, celebrate)
+  const [rexPipVisible, setRexPipVisible] = useState(true);
+  const [rexPipMood, setRexPipMood] = useState<CompanionMood>('playing');
+  const [rexPipNote, setRexPipNote] = useState<string | null>(null);
+  const quickLoadTimestampsRef = useRef<number[]>([]);
+  const lastActivityRef = useRef<number>(Date.now());
+  const audioSamplesRef = useRef<number[]>([]);
+
+  // RAM X-Ray State
+  const [ramCandidates, setRamCandidates] = useState<RamCandidate[]>([]);
+  const [ramTotalMatches, setRamTotalMatches] = useState(0);
+  const [ramHeapLength, setRamHeapLength] = useState(0);
+  const [ramScanning, setRamScanning] = useState(false);
+  const [frozenRam, setFrozenRam] = useState<FrozenRamEntry[]>([]);
+
+  // Soul Link & Party Co-Op State
+  const [liveParty, setLiveParty] = useState<LivePartyMon[]>([]);
+  const [partnerParty] = useState<LivePartyMon[]>([]);
+  const [activePartyCode, setActivePartyCode] = useState<string>(initialPartyCode || '');
+  const [allowCrowdInterference, setAllowCrowdInterference] = useState(true);
+  const [activeCrowdEffect, setActiveCrowdEffect] = useState<CrowdModifierType | null>(null);
+  const [faintBanner, setFaintBanner] = useState<string | null>(null);
+  const partySessionRef = useRef<PartyRealtimeSession | null>(null);
+  const checkpointAppliedRef = useRef(false);
+
   const [coreReady, setCoreReady] = useState(false);
   const [savingNow, setSavingNow] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [loadingSlotId, setLoadingSlotId] = useState<string | null>(null);
+  const [sharingSlotId, setSharingSlotId] = useState<string | null>(null);
   const [exitingWithSave, setExitingWithSave] = useState(false);
   const [lastAutoSyncAt, setLastAutoSyncAt] = useState<string | null>(null);
   const [showManualUpload, setShowManualUpload] = useState(false);
@@ -557,6 +764,35 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     [saves]
   );
 
+  // Mechanical Boot Theatre chime + CRT warm-up on cartridge mount
+  useEffect(() => {
+    setBootTheatreVisible(true);
+    playCartridgeBootSound();
+    const timer = window.setTimeout(() => setBootTheatreVisible(false), 780);
+    return () => window.clearTimeout(timer);
+  }, [rom.id]);
+
+  // Track idle state for Rex PIP (switches to sleeping after 10 minutes of inactivity)
+  useEffect(() => {
+    const bump = () => {
+      lastActivityRef.current = Date.now();
+      setRexPipMood((prev) => (prev === 'sleeping' ? 'playing' : prev));
+    };
+    window.addEventListener('keydown', bump, { passive: true });
+    window.addEventListener('pointerdown', bump, { passive: true });
+    const idleCheck = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current > 10 * 60 * 1000) {
+        setRexPipMood('sleeping');
+        setRexPipNote('Zzz... cartridge standing by.');
+      }
+    }, 30000);
+    return () => {
+      window.removeEventListener('keydown', bump);
+      window.removeEventListener('pointerdown', bump);
+      window.clearInterval(idleCheck);
+    };
+  }, []);
+
   useEffect(() => {
     onCheatsCountChange(activeCheatCount);
   }, [activeCheatCount, onCheatsCountChange]);
@@ -596,6 +832,30 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
 
       if (data.type === 'alawi:core-ready') {
         setCoreReady(true);
+        if (initialCheckpointBase64 && !checkpointAppliedRef.current) {
+          checkpointAppliedRef.current = true;
+          window.setTimeout(() => {
+            postToEmulator({
+              type: 'alawi:cmd-load-state',
+              requestId: `checkpoint-${Date.now()}`,
+              payloadBase64: initialCheckpointBase64,
+              label: 'Community Checkpoint',
+            });
+          }, 550);
+        }
+        return;
+      }
+
+      if (data.type === 'alawi:ram-scan-result') {
+        setRamScanning(false);
+        setRamCandidates(Array.isArray(data.addresses) ? data.addresses : []);
+        setRamTotalMatches(Number(data.totalMatches) || 0);
+        setRamHeapLength(Number(data.heapLength) || 0);
+        return;
+      }
+
+      if (data.type === 'alawi:pokemon-party' && Array.isArray(data.party)) {
+        setLiveParty(data.party as LivePartyMon[]);
         return;
       }
 
@@ -613,6 +873,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
             saveType: 'sram',
             payloadBase64: data.payloadBase64,
             byteSize: Number(data.byteSize) || 0,
+            skipIfUnchanged: true,
           });
           setLastAutoSyncAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
           await refreshVault();
@@ -997,6 +1258,22 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         flashStatus('Save file data is still syncing from Cloud Vault. Refresh in a moment.');
         return;
       }
+
+      // Detect rapid Quick Load spam (5+ loads within 2 minutes) -> Rex sweats!
+      const now = Date.now();
+      quickLoadTimestampsRef.current = [
+        ...quickLoadTimestampsRef.current.filter((t) => now - t < 120_000),
+        now,
+      ];
+      if (quickLoadTimestampsRef.current.length >= 5) {
+        setRexPipMood('sweating');
+        setRexPipNote('5 quick-loads in 2 min... rough boss?');
+        window.setTimeout(() => {
+          setRexPipMood('playing');
+          setRexPipNote(null);
+        }, 7000);
+      }
+
       setLoadingSlotId(slot.id);
       const sent = postToEmulator({
         type: slot.saveType === 'sram' ? 'alawi:cmd-load-sram' : 'alawi:cmd-load-state',
@@ -1017,6 +1294,161 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     },
     [coreReady, flashStatus, postToEmulator]
   );
+
+  // Poll Pokémon party RAM every 3 seconds when Soul Link tab is open on a Pokémon ROM
+  useEffect(() => {
+    if (!coreReady || !pokemonProfile.isPokemon || pokemonProfile.partyStructOffsets.length === 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      postToEmulator({
+        type: 'alawi:cmd-read-pokemon',
+        structOffsets: pokemonProfile.partyStructOffsets,
+        stride: pokemonProfile.partySlotStride,
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [coreReady, pokemonProfile, postToEmulator]);
+
+  const handleShareCheckpoint = async (slot: SaveSlotRecord) => {
+    if (!slot.payloadBase64) return;
+    const sbUser = await getCurrentSupabaseUser();
+    if (!currentUser || !sbUser) {
+      flashStatus('Sign in to publish Jump-In Checkpoints to Community.');
+      return;
+    }
+    setSharingSlotId(slot.id);
+    try {
+      const label = slot.slotLabel || `Slot 0${slot.slotNumber}`;
+      const res = await publishSupabaseActivityPost(sbUser, {
+        username: currentUser.username,
+        displayName: currentUser.displayName,
+        postType: 'checkpoint',
+        title: `${rom.title} — ${label}`,
+        body: `Jump-In Save State (${formatByteSize(slot.byteSize)}). Boot directly into this moment if you own the matching cartridge.`,
+        romHash: rom.romHash,
+        systemId: rom.systemId,
+        payload: {
+          savePayloadBase64: slot.payloadBase64,
+          byteSize: slot.byteSize,
+          slotLabel: label,
+        },
+      });
+      if (res.ok) {
+        flashStatus(`Shared "${label}" as a Community Jump-In Checkpoint!`);
+        onCheckpointShared?.();
+        setRexPipMood('celebrating');
+        window.setTimeout(() => setRexPipMood('playing'), 3500);
+      } else {
+        flashStatus(res.error || 'Could not publish checkpoint.');
+      }
+    } finally {
+      setSharingSlotId(null);
+    }
+  };
+
+  const handleRunRamScan = (params: {
+    mode: 'exact' | 'increased' | 'decreased';
+    value: number;
+    byteWidth: 1 | 2;
+    reset: boolean;
+  }) => {
+    setRamScanning(true);
+    postToEmulator({
+      type: 'alawi:cmd-ram-scan',
+      mode: params.mode,
+      value: params.value,
+      byteWidth: params.byteWidth,
+      reset: params.reset,
+      prevCandidates: params.reset ? [] : ramCandidates,
+    });
+    onRamScanPerformed?.();
+  };
+
+  const handleWriteRam = (addr: number, value: number, byteWidth: 1 | 2) => {
+    postToEmulator({ type: 'alawi:cmd-ram-write', addr, value, byteWidth });
+    setRamCandidates((prev) => prev.map((c) => (c.addr === addr ? { ...c, value } : c)));
+    flashStatus(`Wrote ${value} to 0x${addr.toString(16).toUpperCase()}.`);
+    onRamScanPerformed?.();
+  };
+
+  const handleToggleFreezeRam = (addr: number, value: number, byteWidth: 1 | 2) => {
+    setFrozenRam((prev) => {
+      const exists = prev.some((f) => f.addr === addr);
+      const next = exists ? prev.filter((f) => f.addr !== addr) : [...prev, { addr, value, byteWidth }];
+      postToEmulator({ type: 'alawi:cmd-ram-freeze', frozen: next });
+      return next;
+    });
+    onRamScanPerformed?.();
+  };
+
+  const handlePublishRamCode = async (params: {
+    name: string;
+    codeValue: string;
+    addrHex: string;
+  }) => {
+    const record: CloudCheatRecord = {
+      id: `cheat-${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`,
+      romHash: rom.romHash,
+      systemId: rom.systemId,
+      name: params.name,
+      codeFormat: sys.defaultCheatFormat,
+      codeValue: params.codeValue,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      syncStatus: 'local',
+    };
+    await saveCheatRecord(record);
+    await refreshVault();
+
+    const sbUser = await getCurrentSupabaseUser();
+    if (currentUser && sbUser) {
+      await publishSupabaseActivityPost(sbUser, {
+        username: currentUser.username,
+        displayName: currentUser.displayName,
+        postType: 'cheat_code',
+        title: `${rom.title}: ${params.name}`,
+        body: `Verified via RAM X-Ray at ${params.addrHex}.`,
+        romHash: rom.romHash,
+        systemId: rom.systemId,
+        payload: {
+          name: params.name,
+          codeFormat: sys.defaultCheatFormat,
+          codeValue: params.codeValue,
+        },
+      });
+    }
+    onCommunityCheatPublished?.();
+    flashStatus(`Published "${params.name}" to your Cheats & Community.`);
+  };
+
+  const handleCaptureHostCanvasStream = (): MediaStream | null => {
+    try {
+      const iframeDoc = iframeRef.current?.contentDocument;
+      const canvas = iframeDoc?.querySelector('#game canvas') || iframeDoc?.querySelector('canvas');
+      if (canvas && typeof (canvas as HTMLCanvasElement).captureStream === 'function') {
+        return (canvas as HTMLCanvasElement).captureStream(60);
+      }
+    } catch {
+      // Cross-origin guard
+    }
+    return null;
+  };
+
+  const handleCrowdModifier = (kind: CrowdModifierType, senderName: string) => {
+    if (!allowCrowdInterference) return;
+    setActiveCrowdEffect(kind);
+    const label =
+      kind === 'flip-screen'
+        ? 'Flipped Screen (10s)'
+        : kind === 'dmg-green'
+        ? 'DMG Pea-Soup Filter (12s)'
+        : 'Confetti Burst';
+    flashStatus(`${senderName} triggered Crowd Modifier: ${label}!`);
+    window.setTimeout(() => {
+      setActiveCrowdEffect((cur) => (cur === kind ? null : cur));
+    }, kind === 'dmg-green' ? 12000 : kind === 'flip-screen' ? 10000 : 4000);
+  };
 
   const handleBackWithAutoSave = useCallback(async () => {
     if (!coreReady || exitingWithSave) {
@@ -1228,6 +1660,9 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
             [
               { id: 'saves', label: `Saves (${saves.length})` },
               { id: 'cheats', label: `Cheats (${activeCheatCount})` },
+              { id: 'xray', label: 'X-Ray RAM' },
+              { id: 'soullink', label: pokemonProfile.isPokemon ? 'Soul Link ●' : 'Soul Link' },
+              { id: 'party', label: activePartyCode ? `Party (${activePartyCode})` : 'Party P2P' },
               { id: 'settings', label: 'Hardware' },
             ] as const
           ).map((t) => (
@@ -1237,7 +1672,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
               role="tab"
               aria-selected={activeTab === t.id}
               onClick={() => setActiveTab(t.id)}
-              className={`py-2 px-2 min-h-[36px] rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`py-1.5 px-1.5 min-h-[34px] rounded-md text-[11px] font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                 activeTab === t.id
                   ? 'bg-[#D4441F] text-white'
                   : 'text-neutral-400 hover:text-white'
@@ -1390,6 +1825,23 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
                             <span>{isLoadingThis ? 'Loading...' : 'Load'}</span>
                           </button>
                         )}
+                        {(slot.saveType === 'state' || slot.saveType === 'autosave') &&
+                          slot.payloadBase64 && (
+                            <button
+                              type="button"
+                              disabled={sharingSlotId === slot.id}
+                              onClick={() => void handleShareCheckpoint(slot)}
+                              aria-label="Share Jump-In Checkpoint to Community"
+                              title="Share Jump-In Checkpoint to Community"
+                              className="min-w-[36px] min-h-[36px] rounded-md bg-[#24272E] hover:bg-[#D4441F] text-neutral-200 hover:text-white flex items-center justify-center cursor-pointer"
+                            >
+                              {sharingSlotId === slot.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Share2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => handleExportSave(slot)}
@@ -1564,6 +2016,78 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           </div>
         )}
 
+        {activeTab === 'xray' && (
+          <RamXRayPanel
+            coreReady={coreReady}
+            candidates={ramCandidates}
+            totalMatches={ramTotalMatches}
+            heapLength={ramHeapLength}
+            scanning={ramScanning}
+            frozenEntries={frozenRam}
+            onRunScan={handleRunRamScan}
+            onResetScan={() => {
+              setRamCandidates([]);
+              setRamTotalMatches(0);
+            }}
+            onWriteAddress={handleWriteRam}
+            onToggleFreeze={handleToggleFreezeRam}
+            onPublishCode={handlePublishRamCode}
+          />
+        )}
+
+        {activeTab === 'soullink' && (
+          <SoulLinkPanel
+            romTitle={rom.title}
+            romHash={rom.romHash}
+            systemId={rom.systemId}
+            currentUser={currentUser}
+            liveParty={liveParty}
+            partnerParty={partnerParty}
+            roomCode={activePartyCode}
+            faintBanner={faintBanner}
+            onDismissFaintBanner={() => setFaintBanner(null)}
+            onBroadcastFaint={(monName, routeName) => {
+              void partySessionRef.current?.sendSoulLinkEvent('faint-alert', {
+                pokemonName: monName,
+                routeName,
+              });
+              flashStatus(`Soul Link Faint recorded: ${monName} (${routeName}).`);
+            }}
+            onSoulLinkUpdated={onSoulLinkUpdated}
+          />
+        )}
+
+        {activeTab === 'party' && (
+          <PartyCoopPanel
+            romTitle={rom.title}
+            romHash={rom.romHash}
+            systemId={rom.systemId}
+            currentUser={currentUser}
+            companionConfig={companionConfig}
+            initialPartyCode={initialPartyCode}
+            allowCrowdInterference={allowCrowdInterference}
+            onToggleCrowdInterference={setAllowCrowdInterference}
+            onAttachHostCanvasStream={handleCaptureHostCanvasStream}
+            onP2InputReceived={(keyIndex, pressed) => {
+              postToEmulator({ type: 'alawi:cmd-p2-input', keyIndex, pressed });
+            }}
+            onCrowdModifierReceived={handleCrowdModifier}
+            onSoulLinkFaintReceived={(monName, routeName, senderName) => {
+              setFaintBanner(`${senderName} lost ${monName} on ${routeName}! Box your linked partner.`);
+              setActiveTab('soullink');
+            }}
+            onPartyConnected={(code, session) => {
+              setActivePartyCode(code);
+              partySessionRef.current = session;
+              onPartySessionStarted?.();
+            }}
+            onPartyDisconnected={() => {
+              setActivePartyCode('');
+              partySessionRef.current = null;
+            }}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <div className="space-y-5 text-xs">
             <div className="space-y-2">
@@ -1705,6 +2229,21 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <ChiptuneOscilloscope active={coreReady} samplesRef={audioSamplesRef} />
+
+          <button
+            type="button"
+            onClick={() => setRexPipVisible((v) => !v)}
+            title={rexPipVisible ? 'Hide Rex PIP' : 'Show Rex PIP'}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 min-h-[38px] rounded-lg border text-xs font-mono cursor-pointer ${
+              rexPipVisible
+                ? 'border-[#7C9A7A]/60 bg-[#7C9A7A]/10 text-[#7C9A7A]'
+                : 'border-[#2B2F36] text-neutral-400 hover:text-white'
+            }`}
+          >
+            <span>{companionConfig.name || 'Rex'}</span>
+          </button>
+
           {sys.id !== '3ds' && (
             <>
               <TactileButton
@@ -1812,7 +2351,13 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
               </div>
             ) : wasmIframeSrcDoc ? (
               <div
-                className="relative rounded-xl overflow-hidden border border-[#2B2F36] bg-black w-full"
+                className={`relative rounded-xl overflow-hidden border border-[#2B2F36] bg-black w-full transition-all duration-300 ${
+                  activeCrowdEffect === 'flip-screen' ? 'rotate-180' : ''
+                } ${
+                  activeCrowdEffect === 'dmg-green'
+                    ? 'sepia hue-rotate-[55deg] saturate-150 contrast-125'
+                    : ''
+                }`}
                 style={stageAspectStyle}
               >
                 <iframe
@@ -1822,11 +2367,56 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
                   allow="autoplay; gamepad; fullscreen"
                   className="w-full h-full border-0"
                 />
+
+                {/* Mechanical Boot Theatre CRT Warm-Up Curtain */}
+                {bootTheatreVisible && (
+                  <div
+                    onClick={() => setBootTheatreVisible(false)}
+                    className="absolute inset-0 z-20 bg-[#0A0B0E] flex flex-col items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <div className="w-3/4 h-[2px] bg-[#7C9A7A] shadow-[0_0_18px_#7C9A7A] animate-pulse" />
+                    <span className="font-mono text-[11px] text-[#7C9A7A] tracking-widest uppercase">
+                      CARTRIDGE LOCKED · {sys.shortName} BUS READY
+                    </span>
+                  </div>
+                )}
+
+                {/* Crowd Modifier Confetti Overlay */}
+                {activeCrowdEffect === 'confetti' && (
+                  <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+                    <div className="px-3 py-1.5 rounded-md bg-[#D4441F]/90 text-white font-mono text-xs font-bold animate-bounce">
+                      CROWD CHEER!
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-sm font-mono text-neutral-400">{bootMessage}</div>
             )}
           </CartridgeInsertFrame>
+
+          {/* Compact Toggleable In-Player Rex PIP */}
+          {rexPipVisible && (
+            <div className="hidden sm:flex items-center gap-2.5 absolute bottom-4 right-4 z-10 px-2.5 py-2 rounded-xl border border-[#2B2F36] bg-[#15171B]/95 backdrop-blur-sm shadow-lg">
+              <DinoSprite config={companionConfig} mood={rexPipMood} size={42} showBackground />
+              <div className="max-w-[160px]">
+                <div className="font-mono text-[10px] text-[#7C9A7A] uppercase tracking-wider">
+                  {companionConfig.name || 'Rex'} · {rexPipMood}
+                </div>
+                <div className="text-[11px] text-neutral-300 truncate">
+                  {rexPipNote || (coreReady ? 'Watching SRAM bus...' : 'Spinning up ROM...')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRexPipVisible(false)}
+                aria-label="Hide companion PIP"
+                className="text-neutral-500 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {!immersiveMode && (

@@ -181,15 +181,62 @@ export const DinoSprite: React.FC<DinoSpriteProps> = ({
           </>
         )}
 
-        {/* Handheld Console + Vermilion Cartridge */}
-        <rect x="15" y="11" width="5" height="7" fill="#0B0C0E" />
-        <rect x="16" y="10" width="3" height="2" fill={pal.cart} />
-        <rect x="16" y="12" width="3" height="5" fill="#4B505A" />
-        <rect x="16" y="12" width="3" height="2" fill="#8FA38A" />
-        <rect x="16" y="15" width="1" height="1" fill="#181A1F" />
-        <rect x="18" y="15" width="1" height="1" fill="#D4441F" />
+        {/* Held Item Slot (handheld, link-cable, golden-cart, pokeball-charm, hex-wand, coffee-mug) */}
+        {(!config.heldItem || config.heldItem === 'handheld') && (
+          <>
+            <rect x="15" y="11" width="5" height="7" fill="#0B0C0E" />
+            <rect x="16" y="10" width="3" height="2" fill={pal.cart} />
+            <rect x="16" y="12" width="3" height="5" fill="#4B505A" />
+            <rect x="16" y="12" width="3" height="2" fill="#8FA38A" />
+            <rect x="16" y="15" width="1" height="1" fill="#181A1F" />
+            <rect x="18" y="15" width="1" height="1" fill="#D4441F" />
+          </>
+        )}
+        {config.heldItem === 'link-cable' && (
+          <>
+            <rect x="15" y="12" width="4" height="5" fill="#0B0C0E" />
+            <rect x="16" y="13" width="2" height="3" fill="#4B505A" />
+            <rect x="19" y="13" width="2" height="1" fill="#7C9A7A" />
+            <rect x="20" y="14" width="1" height="2" fill="#7C9A7A" />
+            <rect x="19" y="16" width="3" height="1" fill="#D4441F" />
+          </>
+        )}
+        {config.heldItem === 'golden-cart' && (
+          <>
+            <rect x="15" y="11" width="6" height="7" fill="#0B0C0E" />
+            <rect x="16" y="12" width="4" height="5" fill="#E2B64F" />
+            <rect x="17" y="13" width="2" height="2" fill="#FFF3C4" />
+            <rect x="16" y="16" width="4" height="1" fill="#8E681B" />
+          </>
+        )}
+        {config.heldItem === 'pokeball-charm' && (
+          <>
+            <rect x="16" y="12" width="4" height="5" fill="#0B0C0E" />
+            <rect x="17" y="12" width="2" height="2" fill="#D4441F" />
+            <rect x="16" y="14" width="4" height="1" fill="#0B0C0E" />
+            <rect x="17" y="14" width="2" height="1" fill="#FFFFFF" />
+            <rect x="17" y="15" width="2" height="2" fill="#F4F4F5" />
+          </>
+        )}
+        {config.heldItem === 'hex-wand' && (
+          <>
+            <rect x="15" y="15" width="2" height="2" fill="#3B3F4A" />
+            <rect x="17" y="13" width="2" height="2" fill="#5B9BD5" />
+            <rect x="19" y="11" width="2" height="2" fill="#93C5FD" />
+            <rect x="20" y="10" width="1" height="1" fill="#FFFFFF" />
+          </>
+        )}
+        {config.heldItem === 'coffee-mug' && (
+          <>
+            <rect x="15" y="13" width="5" height="5" fill="#0B0C0E" />
+            <rect x="16" y="14" width="3" height="3" fill="#F4F4F5" />
+            <rect x="19" y="14" width="2" height="3" fill="#D4441F" />
+            <rect x="17" y="11" width="1" height="2" fill="#D1D5DB" />
+            <rect x="19" y="12" width="1" height="1" fill="#9CA3AF" />
+          </>
+        )}
 
-        {/* Little Dino Arm Holding Console */}
+        {/* Little Dino Arm Holding Item */}
         <rect x="11" y="14" width="4" height="2" fill={pal.bodyLight} />
         <rect x="11" y="15" width="4" height="1" fill={pal.bodyDark} />
 
@@ -252,13 +299,21 @@ export const DinoSprite: React.FC<DinoSpriteProps> = ({
           </>
         )}
 
-        {/* Mood FX: Sleeping Zzz or Celebrating Confetti Pixels */}
+        {/* Mood FX: Sleeping Zzz, Sweating Drop, or Celebrating Confetti Pixels */}
         {isSleeping && (
           <>
             <rect x="18" y="4" width="2" height="1" fill="#9CA3AF" />
             <rect x="19" y="5" width="1" height="1" fill="#9CA3AF" />
             <rect x="18" y="6" width="2" height="1" fill="#9CA3AF" />
             <rect x="21" y="2" width="2" height="1" fill="#D1D5DB" />
+          </>
+        )}
+
+        {mood === 'sweating' && (
+          <>
+            <rect x="18" y="5" width="1" height="1" fill="#93C5FD" />
+            <rect x="17" y="6" width="3" height="2" fill="#60A5FA" />
+            <rect x="18" y="7" width="1" height="1" fill="#EFF6FF" />
           </>
         )}
 

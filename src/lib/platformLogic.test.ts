@@ -18,8 +18,10 @@ import {
   formatDurationCompact,
   mergeLocalAndCloudRoms,
 } from './statsLogic';
-import type { CloudRomRecord, RomEntry, UserEvaluationSnapshot } from './platformTypes';
+import type { CloudRomRecord, RomEntry, SoulLinkEncounter, UserEvaluationSnapshot } from './platformTypes';
 import type { SaveSlotRecord } from './emulatorLogic';
+import { cleanNoIntroTitle, sanitizeCoverUrl } from './romSanitizer';
+import { analyzeSoulLinkViolations, detectPokemonRom } from './pokemonRam';
 
 function emptySnapshot(): UserEvaluationSnapshot {
   return {
@@ -306,4 +308,118 @@ test('mergeLocalAndCloudRoms deduplicates by hash and tags synced, local, and cl
   assert.equal(merged[2].title, 'Local Homebrew');
   assert.equal(merged[2].cloudSyncStatus, 'local');
 });
+
+test('sanitizeCoverUrl blocks XSS vectors while permitting safe https and raster data URLs', () => {
+  assert.equal(
+    sanitizeCoverUrl('https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/Emerald.png'),
+    'https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/Emerald.png'
+  );
+  assert.equal(
+    sanitizeCoverUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+  assert.equal(sanitizeCoverUrl('/demo-roms/cover.png'), '/demo-roms/cover.png');
+  assert.equal(sanitizeCoverUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeCoverUrl('http://insecure.example.com/box.png'), '');
+  assert.equal(sanitizeCoverUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), '');
+  assert.equal(sanitizeCoverUrl('//evil.example.com/img.png'), '');
+});
+
+test('cleanNoIntroTitle strips region, revision, and GoodTools tags cleanly', () => {
+  assert.equal(
+    cleanNoIntroTitle('Pokemon - Emerald Version (USA, Europe) (Rev 1) [!].gba'),
+    'Pokemon - Emerald Version'
+  );
+  assert.equal(
+    cleanNoIntroTitle('Super_Mario_World_(USA)_(v1.1).sfc'),
+    'Super Mario World'
+  );
+  assert.equal(
+    cleanNoIntroTitle('Chrono Trigger (USA) [b1].sfc'),
+    'Chrono Trigger'
+  );
+});
+
+test('detectPokemonRom identifies Gen 1-5 titles and analyzeSoulLinkViolations flags active type overlaps', () => {
+  const gen1 = detectPokemonRom('Pokemon Yellow (USA)', 'gb');
+  assert.equal(gen1.isPokemon, true);
+  assert.equal(gen1.generation, 1);
+
+  const gen3 = detectPokemonRom('Pokemon Emerald Version', 'gba');
+  assert.equal(gen3.isPokemon, true);
+  assert.equal(gen3.generation, 3);
+
+  const gen5 = detectPokemonRom('Pokemon Black 2', 'nds');
+  assert.equal(gen5.isPokemon, true);
+  assert.equal(gen5.generation, 5);
+
+  const nonPokemon = detectPokemonRom('Super Metroid', 'snes');
+  assert.equal(nonPokemon.isPokemon, false);
+  assert.equal(nonPokemon.generation, null);
+
+  const encounters: SoulLinkEncounter[] = [
+    {
+      id: 'enc-1',
+      routeName: 'Route 101',
+      hostSpecies: 'Mudkip',
+      hostNickname: 'Splash',
+      hostPrimaryType: 'Water',
+      partnerSpecies: 'Torchic',
+      partnerNickname: 'Ember',
+      partnerPrimaryType: 'Fire',
+      status: 'alive',
+      updatedAt: '2026-11-30T00:00:00Z',
+    },
+    {
+      id: 'enc-2',
+      routeName: 'Route 102',
+      hostSpecies: 'Lotad',
+      hostNickname: 'Lily',
+      hostPrimaryType: 'Water',
+      partnerSpecies: 'Ralts',
+      partnerNickname: 'Aura',
+      partnerPrimaryType: 'Psychic',
+      status: 'alive',
+      updatedAt: '2026-11-30T00:01:00Z',
+    },
+    {
+      id: 'enc-3',
+      routeName: 'Route 103',
+      hostSpecies: 'Vulpix',
+      hostNickname: 'Ash',
+      hostPrimaryType: 'Fire',
+      partnerSpecies: 'Growlithe',
+      partnerNickname: 'Blaze',
+      partnerPrimaryType: 'Fire',
+      status: 'fainted',
+      updatedAt: '2026-11-30T00:02:00Z',
+    },
+  ];
+
+  const report = analyzeSoulLinkViolations(encounters);
+  assert.deepEqual(report.duplicateTypes, ['Water']);
+  assert.equal(report.activePairsCount, 2);
+  assert.equal(report.faintedPairsCount, 1);
+});
+
+test('v2 achievement catalog has 55+ achievements and unlocks new social/power-tool badges', () => {
+  assert.ok(ACHIEVEMENT_DEFINITIONS.length >= 55);
+
+  const snap: UserEvaluationSnapshot = {
+    ...emptySnapshot(),
+    soulLinkRunsCount: 1,
+    ramScansCount: 1,
+    partySessionsCount: 1,
+    konamiUnlocked: true,
+    demoCartBooted: true,
+  };
+
+  const unlocked = new Set(evaluateAchievements(snap, new Set()).map((a) => a.id));
+  assert.equal(unlocked.has('soulbound'), true);
+  assert.equal(unlocked.has('memory_hacker'), true);
+  assert.equal(unlocked.has('couch_legend'), true);
+  assert.equal(unlocked.has('secret_konami_protocol'), true);
+  assert.equal(unlocked.has('homebrew_pioneer'), true);
+});
+
 

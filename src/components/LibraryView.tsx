@@ -9,11 +9,15 @@ import {
   FolderPlus,
   HardDriveUpload,
   Heart,
+  LayoutGrid,
+  Library,
+  List as ListIcon,
   Loader2,
   Play,
   Plus,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -24,6 +28,7 @@ import type {
   GameMetadataRecord,
   UserCollection,
 } from '../lib/platformTypes';
+import { cleanNoIntroTitle, getLibretroThumbnailUrl } from '../lib/romSanitizer';
 import { formatDurationCompact } from '../lib/statsLogic';
 import { CONSOLE_SYSTEMS, type SystemId } from '../lib/systems';
 import { MascotImage } from './MascotImage';
@@ -48,6 +53,24 @@ const FILTER_SYSTEMS: Array<{ id: 'all' | SystemId; label: string }> = [
 
 type StatusFilter = 'all' | 'favorites' | CompletionStatus;
 type SortKey = 'recent' | 'title' | 'playtime' | 'added';
+type LibraryViewMode = 'grid' | 'list' | 'shelf';
+
+const SHELL_STYLE_BY_SYSTEM: Record<
+  SystemId,
+  { shellBg: string; ridgeColor: string; labelAccent: string; formFactor: 'cart' | 'disc' | 'card' }
+> = {
+  gb: { shellBg: '#4E544C', ridgeColor: '#363B34', labelAccent: '#7C9A7A', formFactor: 'cart' },
+  gbc: { shellBg: '#3E4658', ridgeColor: '#2A303E', labelAccent: '#5B9BD5', formFactor: 'cart' },
+  gba: { shellBg: '#2F333C', ridgeColor: '#1E2128', labelAccent: '#D4441F', formFactor: 'cart' },
+  nds: { shellBg: '#252830', ridgeColor: '#181A20', labelAccent: '#E2B64F', formFactor: 'card' },
+  '3ds': { shellBg: '#2C3038', ridgeColor: '#1B1D23', labelAccent: '#D4441F', formFactor: 'card' },
+  nes: { shellBg: '#5A5D63', ridgeColor: '#3E4045', labelAccent: '#D4441F', formFactor: 'cart' },
+  snes: { shellBg: '#50525C', ridgeColor: '#373942', labelAccent: '#8F84B8', formFactor: 'cart' },
+  n64: { shellBg: '#3D414A', ridgeColor: '#272A31', labelAccent: '#7C9A7A', formFactor: 'cart' },
+  md: { shellBg: '#1D1F24', ridgeColor: '#111216', labelAccent: '#D4441F', formFactor: 'cart' },
+  psx: { shellBg: '#1F2229', ridgeColor: '#13151A', labelAccent: '#E2B64F', formFactor: 'disc' },
+  psp: { shellBg: '#23262E', ridgeColor: '#15171D', labelAccent: '#5B9BD5', formFactor: 'disc' },
+};
 
 interface LibraryViewProps {
   roms: RomEntry[];
@@ -71,6 +94,8 @@ interface LibraryViewProps {
   onRemoveRom: (rom: RomEntry) => void;
   onTriggerRomUpload: () => void;
   onDropFiles: (files: FileList) => void;
+  onOpenOnboarding?: () => void;
+  onShelfModeUsed?: () => void;
 }
 
 const STATUS_LABEL: Record<CompletionStatus, string> = {
@@ -102,14 +127,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRemoveRom,
   onTriggerRomUpload,
   onDropFiles,
+  onOpenOnboarding,
+  onShelfModeUsed,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedCollectionId, setSelectedCollectionId] = useState<string>('all');
   const [sortKey, setSortKey] = useState<SortKey>('recent');
+  const [viewMode, setViewMode] = useState<LibraryViewMode>('grid');
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [showNewCollection, setShowNewCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [creatingCollection, setCreatingCollection] = useState(false);
+
+  const handleSelectViewMode = (mode: LibraryViewMode) => {
+    setViewMode(mode);
+    if (mode === 'shelf') onShelfModeUsed?.();
+  };
 
   const saveCountByHash = useMemo(() => {
     const map = new Map<string, number>();
@@ -328,22 +362,56 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-500" />
-          <label htmlFor="library-sort" className="text-neutral-500">
-            Sort
-          </label>
-          <select
-            id="library-sort"
-            value={sortKey}
-            onChange={(e) => setSortKey(e.target.value as SortKey)}
-            className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-white dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36] text-xs text-[#141518] dark:text-[#F4F4F5] focus:border-[#D4441F] focus:outline-none"
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {/* View Toggle: Grid / List / Retro Shelf */}
+          <div
+            role="group"
+            aria-label="Library view mode"
+            className="inline-flex items-center rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-0.5"
           >
-            <option value="recent">Recently Played</option>
-            <option value="title">Title (A–Z)</option>
-            <option value="playtime">Most Played</option>
-            <option value="added">Date Added</option>
-          </select>
+            {(
+              [
+                { id: 'grid', label: 'Grid', Icon: LayoutGrid },
+                { id: 'list', label: 'List', Icon: ListIcon },
+                { id: 'shelf', label: 'Shelf', Icon: Library },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = viewMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleSelectViewMode(id)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[32px] rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#D4441F] text-white'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-500" />
+            <label htmlFor="library-sort" className="text-neutral-500">
+              Sort
+            </label>
+            <select
+              id="library-sort"
+              value={sortKey}
+              onChange={(e) => setSortKey(e.target.value as SortKey)}
+              className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-white dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36] text-xs text-[#141518] dark:text-[#F4F4F5] focus:border-[#D4441F] focus:outline-none"
+            >
+              <option value="recent">Recently Played</option>
+              <option value="title">Title (A–Z)</option>
+              <option value="playtime">Most Played</option>
+              <option value="added">Date Added</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -471,6 +539,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               >
                 {isSignedIn ? 'Import ROM File' : 'Sign Up to Import ROM'}
               </TactileButton>
+              {roms.length === 0 && onOpenOnboarding && (
+                <button
+                  type="button"
+                  onClick={onOpenOnboarding}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-sm font-medium cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-[#7C9A7A]" />
+                  <span>Boot Homebrew Demo</span>
+                </button>
+              )}
               {(activeSystem !== 'all' ||
                 searchQuery.trim() ||
                 statusFilter !== 'all' ||
@@ -621,14 +699,195 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             );
           })()}
 
-          {/* Cartridge Collection Grid */}
-          {listRoms.length > 0 && (
+          {/* Cartridge Collection: Retro Shelf / List / Grid */}
+          {listRoms.length > 0 && viewMode === 'shelf' && (
+            <section aria-label="Retro cartridge shelf" className="space-y-6">
+              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-neutral-100/70 dark:bg-[#141619] p-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+                  {filteredRoms.map((rom) => {
+                    const sys = CONSOLE_SYSTEMS[rom.systemId];
+                    const meta = gameMetaMap[rom.romHash];
+                    const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
+                    const totalSeconds = Math.max(rom.playTimeSeconds, meta?.playTimeSeconds ?? 0);
+                    const playHours = totalSeconds / 3600;
+                    const wearOpacity = Math.min(0.28, playHours * 0.015);
+                    const shell = SHELL_STYLE_BY_SYSTEM[rom.systemId] || SHELL_STYLE_BY_SYSTEM.gba;
+                    const fallbackThumb = !failedThumbIds[rom.id]
+                      ? getLibretroThumbnailUrl(rom.systemId, displayTitle, rom.regionHint)
+                      : null;
+                    const coverSrc = meta?.customArtworkUrl || fallbackThumb;
+
+                    return (
+                      <article
+                        key={rom.id}
+                        className="group flex flex-col items-center"
+                      >
+                        {/* Tactile Hardware Cartridge / Jewel Case Shell */}
+                        <div
+                          onClick={() => onLaunchRom(rom)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') onLaunchRom(rom);
+                          }}
+                          style={{ backgroundColor: shell.shellBg }}
+                          className={`relative w-full ${
+                            shell.formFactor === 'disc' ? 'aspect-square' : 'aspect-[4/5]'
+                          } rounded-xl p-2.5 shadow-lg border border-black/35 cursor-pointer transition-transform duration-200 group-hover:-translate-y-1.5 flex flex-col justify-between overflow-hidden`}
+                        >
+                          {/* Molded Hardware Grip Ridges */}
+                          <div className="flex items-center justify-between gap-2 pb-1.5">
+                            <div className="flex flex-col gap-0.5 w-10">
+                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
+                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
+                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
+                            </div>
+                            <span className="font-mono text-[10px] font-bold tracking-wider text-white/85 uppercase">
+                              {sys.shortName}
+                            </span>
+                            <span
+                              title={
+                                rom.cloudSyncStatus === 'synced'
+                                  ? 'Cloud Synced'
+                                  : rom.cloudSyncStatus === 'cloud-only'
+                                    ? 'In Cloud Vault'
+                                    : 'Local Only'
+                              }
+                              className={`w-2 h-2 rounded-full ${
+                                rom.cloudSyncStatus === 'synced'
+                                  ? 'bg-emerald-400'
+                                  : rom.cloudSyncStatus === 'cloud-only'
+                                    ? 'bg-sky-400'
+                                    : 'bg-neutral-400'
+                              }`}
+                            />
+                          </div>
+
+                          {/* Recessed Sticker Label / Cover Art */}
+                          <div className="relative flex-1 rounded-md overflow-hidden bg-[#111214] border border-black/50 flex items-center justify-center">
+                            {coverSrc ? (
+                              <img
+                                src={coverSrc}
+                                alt={`${displayTitle} cartridge label`}
+                                loading="lazy"
+                                onError={() => {
+                                  if (!meta?.customArtworkUrl) {
+                                    setFailedThumbIds((prev) => ({ ...prev, [rom.id]: true }));
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="p-3 text-center space-y-1.5">
+                                <div
+                                  className="w-8 h-1 mx-auto rounded-full"
+                                  style={{ backgroundColor: shell.labelAccent }}
+                                />
+                                <div className="font-display text-xs font-bold text-white line-clamp-3 leading-snug">
+                                  {displayTitle}
+                                </div>
+                                <div className="font-mono text-[9px] text-neutral-400">
+                                  {rom.regionHint}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Play-wear patina overlay scaled by hours played */}
+                            {wearOpacity > 0.01 && (
+                              <div
+                                aria-hidden="true"
+                                style={{ opacity: wearOpacity }}
+                                className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-amber-950/60 via-transparent to-white/30 mix-blend-overlay"
+                              />
+                            )}
+                          </div>
+
+                          {/* Bottom Pin Notch */}
+                          <div className="pt-1.5 flex items-center justify-between font-mono text-[9px] text-white/65">
+                            <span>{formatDurationCompact(totalSeconds)}</span>
+                            <span>{saveCountByHash.get(rom.romHash) ?? 0} saves</span>
+                          </div>
+                        </div>
+
+                        {/* Wooden / Matte Shelf Plank Lip + Quick Actions */}
+                        <div className="w-full mt-2.5 flex items-center justify-between gap-2 px-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenGameDetail(rom)}
+                            className="text-xs font-semibold truncate text-left hover:text-[#D4441F] cursor-pointer"
+                          >
+                            {displayTitle}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenGameDetail(rom)}
+                            className="text-[11px] font-mono text-neutral-500 hover:text-[#D4441F] shrink-0 cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {listRoms.length > 0 && viewMode === 'list' && (
+            <section aria-label="Cartridge list">
+              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] divide-y divide-neutral-200 dark:divide-[#24272E]">
+                {filteredRoms.map((rom) => {
+                  const sys = CONSOLE_SYSTEMS[rom.systemId];
+                  const meta = gameMetaMap[rom.romHash];
+                  const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
+                  const slotCount = saveCountByHash.get(rom.romHash) ?? 0;
+                  const totalSeconds = Math.max(rom.playTimeSeconds, meta?.playTimeSeconds ?? 0);
+                  return (
+                    <div
+                      key={rom.id}
+                      className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-neutral-50 dark:hover:bg-[#1F2228] transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span className="font-mono text-[11px] font-bold text-[#D4441F] dark:text-[#FF7A52] w-12 shrink-0">
+                          {sys.shortName}
+                        </span>
+                        <span className="font-medium text-sm truncate">{displayTitle}</span>
+                        <span className="hidden md:inline font-mono text-xs text-neutral-500 shrink-0">
+                          {formatDurationCompact(totalSeconds)} · {slotCount} saves
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenGameDetail(rom)}
+                          className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+                        >
+                          Details
+                        </button>
+                        <TactileButton
+                          type="button"
+                          onClick={() => onLaunchRom(rom)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Launch</span>
+                        </TactileButton>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {listRoms.length > 0 && viewMode === 'grid' && (
             <section aria-label="Cartridge collection">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {listRoms.map((rom) => {
                   const sys = CONSOLE_SYSTEMS[rom.systemId];
                   const meta = gameMetaMap[rom.romHash];
-                  const displayTitle = meta?.customTitle || rom.title;
+                  const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
                   const slotCount = saveCountByHash.get(rom.romHash) ?? 0;
                   const totalSeconds = Math.max(
                     rom.playTimeSeconds,

@@ -15,7 +15,8 @@ export type CompanionMood =
   | 'excited'
   | 'celebrating'
   | 'encouraging'
-  | 'playing';
+  | 'playing'
+  | 'sweating';
 
 export type CompanionHatId =
   | 'none'
@@ -27,14 +28,33 @@ export type CompanionHatId =
   | 'star-antenna'
   | 'explorer-scarf';
 
-export type CompanionVariantId = 'sage' | 'ember' | 'midnight' | 'golden';
+export type CompanionHeldItemId =
+  | 'handheld'
+  | 'link-cable'
+  | 'golden-cart'
+  | 'pokeball-charm'
+  | 'hex-wand'
+  | 'coffee-mug';
+
+export type CompanionVariantId =
+  | 'sage'
+  | 'ember'
+  | 'midnight'
+  | 'golden'
+  | 'dmg-pea'
+  | 'atomic-purple'
+  | 'classic-charcoal'
+  | 'amber-crt';
+
 export type CompanionBackgroundId = 'bench' | 'crt-den' | 'starfield' | 'shelf' | 'arcade';
 export type CompanionPoseId = 'smile' | 'gamer' | 'victory' | 'cozy' | 'starry';
 
 export interface CompanionConfig {
   enabled: boolean;
   minimized: boolean;
+  name?: string;
   hat: CompanionHatId;
+  heldItem?: CompanionHeldItemId;
   variant: CompanionVariantId;
   background: CompanionBackgroundId;
   pose: CompanionPoseId;
@@ -65,6 +85,9 @@ export interface PlatformUser {
   currentlyPlaying: CurrentlyPlayingStatus | null;
   privacy: PrivacySettings;
   companion: CompanionConfig;
+  onboardingCompleted?: boolean;
+  soulLinkWins?: number;
+  soulLinkLosses?: number;
   performancePreset: PerformancePreset;
   preferredShader: ShaderMode;
   createdAt: string;
@@ -87,6 +110,8 @@ export interface PublicProfileSummary {
   followersCount: number;
   followingCount: number;
   isFollowing: boolean;
+  soulLinkWins?: number;
+  soulLinkLosses?: number;
   stats: {
     totalPlaySeconds: number;
     gamesImported: number;
@@ -114,6 +139,7 @@ export interface GameMetadataRecord {
   playTimeSeconds: number;
   lastPlayedAt: string;
   addedAt: string;
+  updatedAt?: string;
   aspectRatio?: AspectRatioMode;
   shaderOverride?: ShaderMode;
   bossesDefeated?: number;
@@ -123,11 +149,15 @@ export interface CloudRomRecord {
   id: string;
   romHash: string;
   title: string;
+  customTitle?: string;
+  coverUrl?: string;
+  metadata?: Partial<GameMetadataRecord>;
   filename: string;
   systemId: SystemId;
   fileSizeBytes: number;
   regionHint: string;
   uploadedAt: string;
+  updatedAt?: string;
   deviceLabel: string;
 }
 
@@ -145,6 +175,7 @@ export interface RomEntry {
   lastPlayedAt: string;
   playTimeSeconds: number;
   cloudSyncStatus?: RomCloudStatus;
+  isDemoCartridge?: boolean;
 }
 
 export interface UserCollection {
@@ -184,7 +215,10 @@ export type ActivityType =
   | 'milestone_reached'
   | 'imported_game'
   | 'shared_game'
-  | 'updated_profile';
+  | 'updated_profile'
+  | 'checkpoint'
+  | 'cheat_code'
+  | 'soul_link_recap';
 
 export interface ActivityComment {
   id: string;
@@ -204,11 +238,66 @@ export interface SocialActivityItem {
   activityType: ActivityType;
   title: string;
   subtitle: string;
+  romHash?: string;
   systemId?: SystemId;
   metadata?: Record<string, string | number | boolean>;
+  payload?: Record<string, unknown>;
   visibility: ProfileVisibility;
   likes: string[];
   comments: ActivityComment[];
+  createdAt: string;
+  source?: 'cloud' | 'local';
+}
+
+export interface PartyRoomRecord {
+  id: string;
+  code: string;
+  hostId: string;
+  hostUsername: string;
+  title: string;
+  gameHash?: string | null;
+  gameTitle?: string | null;
+  systemId?: SystemId | null;
+  allowCrowdModifiers: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SoulLinkEncounter {
+  id: string;
+  routeName: string;
+  hostSpecies: string;
+  hostNickname: string;
+  hostPrimaryType: string;
+  partnerSpecies: string;
+  partnerNickname: string;
+  partnerPrimaryType: string;
+  status: 'alive' | 'boxed' | 'fainted';
+  updatedAt: string;
+}
+
+export interface SoulLinkSession {
+  roomCode: string;
+  hostId: string;
+  partnerId?: string | null;
+  romTitle: string;
+  encounters: SoulLinkEncounter[];
+  status: 'active' | 'completed' | 'failed';
+  updatedAt: string;
+}
+
+export interface CommunityCheatCode {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  romHash: string;
+  systemId: SystemId;
+  name: string;
+  codeFormat: string;
+  codeValue: string;
+  notes?: string;
   createdAt: string;
 }
 
@@ -260,12 +349,26 @@ export interface UserEvaluationSnapshot {
   reviewsWrittenCount: number;
   communityInteractionsCount: number;
   accountAgeDays: number;
+  // v2 expanded achievement metrics
+  soulLinkRunsCount?: number;
+  ramScansCount?: number;
+  partySessionsCount?: number;
+  konamiUnlocked?: boolean;
+  demoCartBooted?: boolean;
+  checkpointsSharedCount?: number;
+  communityCheatsSharedCount?: number;
+  customCoversCount?: number;
+  shelfModeUsed?: boolean;
+  playerCardExported?: boolean;
+  rexCustomizedCount?: number;
 }
 
 export const DEFAULT_COMPANION_CONFIG: CompanionConfig = {
   enabled: true,
   minimized: true,
+  name: 'Rex',
   hat: 'none',
+  heldItem: 'handheld',
   variant: 'sage',
   background: 'bench',
   pose: 'smile',

@@ -1,6 +1,17 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import type { SaveSlotRecord } from './emulatorLogic';
-import type { CloudRomRecord } from './platformTypes';
+import {
+  DEFAULT_COMPANION_CONFIG,
+  type CloudRomRecord,
+  type CommunityCheatCode,
+  type CompanionConfig,
+  type GameMetadataRecord,
+  type PartyRoomRecord,
+  type SocialActivityItem,
+  type SoulLinkEncounter,
+  type SoulLinkSession,
+} from './platformTypes';
+import { sanitizeCoverUrl, sanitizePlainText } from './romSanitizer';
 import type { CheatFormat, SystemId } from './systems';
 
 export interface CloudCheatRecord {
@@ -374,6 +385,30 @@ export async function downloadSavePayloadFromBucket(storagePath: string): Promis
   return uint8ArrayToBase64(new Uint8Array(buf));
 }
 
+// In-memory TTL cache for signed storage URLs to avoid redundant sign calls on re-renders
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+export async function getSignedStorageUrlCached(
+  bucket: 'rom-binaries' | 'rom-saves',
+  path: string,
+  ttlSeconds = 300
+): Promise<string | null> {
+  const key = `${bucket}:${path}`;
+  const cached = signedUrlCache.get(key);
+  if (cached && cached.expiresAt > Date.now() + 15_000) {
+    return cached.url;
+  }
+  const client = await getSupabaseClientAsync();
+  if (!client) return null;
+  const { data, error } = await client.storage.from(bucket).createSignedUrl(path, ttlSeconds);
+  if (error || !data?.signedUrl) return null;
+  signedUrlCache.set(key, {
+    url: data.signedUrl,
+    expiresAt: Date.now() + ttlSeconds * 1000,
+  });
+  return data.signedUrl;
+}
+
 export async function fetchCloudSaves(
   user: User,
   romHash?: string,
@@ -382,9 +417,14 @@ export async function fetchCloudSaves(
   const client = await getSupabaseClientAsync();
   if (!client) return [];
 
+  const shouldHydrate = hydrateBucketPayloads || Boolean(romHash);
+  const columns = shouldHydrate
+    ? 'rom_hash, rom_title, system_id, slot_number, slot_label, save_type, payload_base64, storage_path, byte_size, checksum, device_label, thumbnail_data_url, updated_at'
+    : 'rom_hash, rom_title, system_id, slot_number, slot_label, save_type, storage_path, byte_size, checksum, device_label, thumbnail_data_url, updated_at';
+
   let query = client
     .from('save_slots')
-    .select('*')
+    .select(columns)
     .eq('user_id', user.id)
     .order('updated_at', { ascending: false });
 
@@ -392,31 +432,50 @@ export async function fetchCloudSaves(
     query = query.eq('rom_hash', romHash);
   }
 
-  const { data, error } = await query;
-  if (error || !data) return [];
+  const initial = await query;
+  let rawData: unknown[] | null = initial.data as unknown[] | null;
+  let error = initial.error;
 
-  const shouldHydrate = hydrateBucketPayloads || Boolean(romHash);
+  // Backward-compatible retry if older DB schema lacks slot_label column
+  if (error && error.message?.toLowerCase().includes('slot_label')) {
+    const fallbackCols = columns.replace('slot_label, ', '');
+    let fallbackQuery = client
+      .from('save_slots')
+      .select(fallbackCols)
+      .eq('user_id', user.id)
+      .order('updated_at', { ascending: false });
+    if (romHash) fallbackQuery = fallbackQuery.eq('rom_hash', romHash);
+    const retry = await fallbackQuery;
+    rawData = retry.data as unknown[] | null;
+    error = retry.error;
+  }
+
+  if (error || !rawData) return [];
+
+  const rows = rawData as Array<Record<string, unknown>>;
   const records: SaveSlotRecord[] = await Promise.all(
-    data.map(async (row) => {
-      let payloadBase64: string = row.payload_base64 || '';
-      if (!payloadBase64 && row.storage_path && shouldHydrate) {
-        const fetched = await downloadSavePayloadFromBucket(row.storage_path).catch(() => null);
+    rows.map(async (row) => {
+      let payloadBase64 = typeof row.payload_base64 === 'string' ? row.payload_base64 : '';
+      const storagePath = typeof row.storage_path === 'string' ? row.storage_path : '';
+      if (!payloadBase64 && storagePath && shouldHydrate) {
+        const fetched = await downloadSavePayloadFromBucket(storagePath).catch(() => null);
         if (fetched) payloadBase64 = fetched;
       }
       return {
         id: `${row.rom_hash}:${row.save_type}:${row.slot_number}`,
-        romHash: row.rom_hash,
-        romTitle: row.rom_title,
-        systemId: row.system_id as SystemId,
-        slotNumber: row.slot_number,
-        slotLabel: row.slot_label || undefined,
-        saveType: row.save_type,
+        romHash: String(row.rom_hash),
+        romTitle: String(row.rom_title || 'Untitled'),
+        systemId: String(row.system_id) as SystemId,
+        slotNumber: Number(row.slot_number) || 0,
+        slotLabel: typeof row.slot_label === 'string' && row.slot_label ? row.slot_label : undefined,
+        saveType: row.save_type as 'sram' | 'state' | 'autosave',
         payloadBase64,
-        byteSize: row.byte_size,
-        checksum: row.checksum,
-        deviceLabel: row.device_label || 'Cloud Device',
-        thumbnailDataUrl: row.thumbnail_data_url || undefined,
-        updatedAt: row.updated_at,
+        byteSize: Number(row.byte_size) || 0,
+        checksum: String(row.checksum || ''),
+        deviceLabel: String(row.device_label || 'Cloud Device'),
+        thumbnailDataUrl:
+          typeof row.thumbnail_data_url === 'string' ? row.thumbnail_data_url : undefined,
+        updatedAt: String(row.updated_at || new Date().toISOString()),
         syncStatus: 'synced' as const,
       };
     })
@@ -452,19 +511,23 @@ export async function pushCheatToSupabase(
   const client = await getSupabaseClientAsync();
   if (!client) return { ok: false, error: 'Cloud sync unavailable.' };
 
-  const { error } = await client.from('cheats').upsert({
-    id: cheat.id,
-    user_id: user.id,
-    rom_hash: cheat.romHash,
-    system_id: cheat.systemId,
-    name: cheat.name,
-    code_format: cheat.codeFormat,
-    code_value: cheat.codeValue,
-    enabled: cheat.enabled,
-    created_at: cheat.createdAt,
-  });
+  const { data, error } = await client
+    .from('cheats')
+    .upsert({
+      id: cheat.id,
+      user_id: user.id,
+      rom_hash: cheat.romHash,
+      system_id: cheat.systemId,
+      name: sanitizePlainText(cheat.name, 100),
+      code_format: cheat.codeFormat,
+      code_value: sanitizePlainText(cheat.codeValue, 120),
+      enabled: cheat.enabled,
+      created_at: cheat.createdAt,
+    })
+    .select('id')
+    .single();
 
-  if (error) return { ok: false, error: 'Could not sync cheat entry.' };
+  if (error || !data) return { ok: false, error: 'Could not sync cheat entry.' };
   return { ok: true };
 }
 
@@ -472,7 +535,10 @@ export async function fetchCloudCheats(user: User, romHash?: string): Promise<Cl
   const client = await getSupabaseClientAsync();
   if (!client) return [];
 
-  let query = client.from('cheats').select('*').eq('user_id', user.id);
+  let query = client
+    .from('cheats')
+    .select('id, rom_hash, system_id, name, code_format, code_value, enabled, created_at')
+    .eq('user_id', user.id);
   if (romHash) query = query.eq('rom_hash', romHash);
 
   const { data, error } = await query;
@@ -531,30 +597,57 @@ export async function uploadRomToRemoteBucket(
     return { ok: false, error: 'Could not upload cartridge binary to Cloud Vault.' };
   }
 
-  const uploadedAt = new Date().toISOString();
-  const title = params.title.slice(0, 160);
-  const filename = params.filename.slice(0, 200);
-  const regionHint = params.regionHint.slice(0, 40);
-  const deviceLabel = params.deviceLabel.slice(0, 60);
+  const now = new Date().toISOString();
+  const title = sanitizePlainText(params.title, 160) || 'Untitled Cartridge';
+  const filename = sanitizePlainText(params.filename, 200);
+  const regionHint = sanitizePlainText(params.regionHint, 40) || 'Unknown Region';
+  const deviceLabel = sanitizePlainText(params.deviceLabel, 60) || 'Web Browser';
 
-  const { error: dbErr } = await client.from('cloud_rom_vault').upsert(
-    {
-      user_id: user.id,
-      rom_hash: safeHash,
-      title,
-      filename,
-      system_id: params.systemId,
-      file_size_bytes: params.buffer.byteLength,
-      region_hint: regionHint,
-      storage_path: storagePath,
-      device_label: deviceLabel,
-      uploaded_at: uploadedAt,
-    },
-    { onConflict: 'user_id,rom_hash' }
-  );
+  const { data: upserted, error: dbErr } = await client
+    .from('cloud_rom_vault')
+    .upsert(
+      {
+        user_id: user.id,
+        rom_hash: safeHash,
+        title,
+        filename,
+        system_id: params.systemId,
+        file_size_bytes: params.buffer.byteLength,
+        region_hint: regionHint,
+        storage_path: storagePath,
+        device_label: deviceLabel,
+        uploaded_at: now,
+        updated_at: now,
+      },
+      { onConflict: 'user_id,rom_hash' }
+    )
+    .select('rom_hash, title, custom_title, cover_url, filename, system_id, file_size_bytes, region_hint, uploaded_at, updated_at, device_label, metadata')
+    .single();
 
-  if (dbErr) {
-    return { ok: false, error: 'Could not index cartridge in Cloud Vault database.' };
+  if (dbErr || !upserted) {
+    // Fallback for pre-v2 schema without updated_at/custom_title
+    const fallback = await client
+      .from('cloud_rom_vault')
+      .upsert(
+        {
+          user_id: user.id,
+          rom_hash: safeHash,
+          title,
+          filename,
+          system_id: params.systemId,
+          file_size_bytes: params.buffer.byteLength,
+          region_hint: regionHint,
+          storage_path: storagePath,
+          device_label: deviceLabel,
+          uploaded_at: now,
+        },
+        { onConflict: 'user_id,rom_hash' }
+      )
+      .select('rom_hash')
+      .single();
+    if (fallback.error || !fallback.data) {
+      return { ok: false, error: 'Could not index cartridge in Cloud Vault database.' };
+    }
   }
 
   return {
@@ -563,39 +656,178 @@ export async function uploadRomToRemoteBucket(
       id: `rom-${safeHash.slice(0, 12)}`,
       romHash: safeHash,
       title,
+      customTitle: upserted?.custom_title || undefined,
+      coverUrl: upserted?.cover_url || undefined,
+      metadata: (upserted?.metadata as Partial<GameMetadataRecord>) || undefined,
       filename,
       systemId: params.systemId,
       fileSizeBytes: params.buffer.byteLength,
       regionHint,
-      uploadedAt,
+      uploadedAt: now,
+      updatedAt: now,
       deviceLabel,
     },
   };
+}
+
+/**
+ * Persists custom game title, cover art URL, rating, notes, status, and display
+ * overrides directly to cloud_rom_vault with strict RLS & non-empty verification.
+ */
+export async function upsertCloudRomMetadata(
+  user: User,
+  patch: Partial<GameMetadataRecord> & { romHash: string; systemId: SystemId; title: string }
+): Promise<{ ok: boolean; updatedAt?: string; coverUrl?: string; customTitle?: string; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Cloud persistence is not configured on this server.' };
+
+  const safeHash = patch.romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
+  if (safeHash.length < 16) return { ok: false, error: 'Invalid cartridge hash.' };
+
+  const cleanTitle = sanitizePlainText(patch.title, 160) || 'Untitled Cartridge';
+  const cleanCustomTitle = sanitizePlainText(patch.customTitle, 160);
+  const cleanCoverUrl = sanitizeCoverUrl(patch.customArtworkUrl);
+  const now = new Date().toISOString();
+
+  const metadataJson: Record<string, unknown> = {
+    status: patch.status || 'playing',
+    favorite: Boolean(patch.favorite),
+    rating: typeof patch.rating === 'number' ? Math.max(1, Math.min(5, patch.rating)) : null,
+    review: sanitizePlainText(patch.review, 1000),
+    notes: sanitizePlainText(patch.notes, 2000),
+    sharedPublicly: Boolean(patch.sharedPublicly),
+    aspectRatio: patch.aspectRatio || 'native',
+    shaderOverride: patch.shaderOverride || 'sharp',
+    bossesDefeated: Math.max(0, Number(patch.bossesDefeated) || 0),
+    playTimeSeconds: Math.max(0, Number(patch.playTimeSeconds) || 0),
+    lastPlayedAt: patch.lastPlayedAt || now,
+    addedAt: patch.addedAt || now,
+  };
+
+  const { data, error } = await client
+    .from('cloud_rom_vault')
+    .upsert(
+      {
+        user_id: user.id,
+        rom_hash: safeHash,
+        title: cleanTitle,
+        custom_title: cleanCustomTitle || null,
+        cover_url: cleanCoverUrl || null,
+        system_id: patch.systemId,
+        metadata: metadataJson,
+        updated_at: now,
+      },
+      { onConflict: 'user_id,rom_hash' }
+    )
+    .select('rom_hash, custom_title, cover_url, updated_at')
+    .single();
+
+  if (error || !data) {
+    const msg = error?.message || '';
+    if (msg.toLowerCase().includes('custom_title') || msg.toLowerCase().includes('metadata')) {
+      return {
+        ok: false,
+        error: 'Database schema update required for custom titles & covers. Run migration v2.',
+      };
+    }
+    return {
+      ok: false,
+      error: 'Could not save game metadata to your cloud vault. Changes were reverted.',
+    };
+  }
+
+  return {
+    ok: true,
+    updatedAt: String(data.updated_at || now),
+    coverUrl: data.cover_url || '',
+    customTitle: data.custom_title || '',
+  };
+}
+
+export async function uploadCustomCoverAsset(
+  user: User,
+  romHash: string,
+  file: File
+): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
+    return { ok: false, error: 'Please choose a PNG, JPG, or WebP cover image.' };
+  }
+  if (file.size > 450_000) {
+    return { ok: false, error: 'Cover image must be under 450 KB.' };
+  }
+  const reader = new FileReader();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image file'));
+    reader.readAsDataURL(file);
+  }).catch(() => '');
+
+  const safeUrl = sanitizeCoverUrl(dataUrl);
+  if (!safeUrl) return { ok: false, error: 'Unsupported cover image format.' };
+
+  // Also upload copy into user's storage folder prefix for durability
+  const client = await getSupabaseClientAsync();
+  const safeHash = romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
+  if (client && safeHash.length >= 16) {
+    const ext = file.type.includes('png') ? 'png' : file.type.includes('webp') ? 'webp' : 'jpg';
+    await client.storage
+      .from('rom-binaries')
+      .upload(`${user.id}/covers/${safeHash}.${ext}`, file, {
+        contentType: file.type,
+        upsert: true,
+      })
+      .catch(() => {});
+  }
+
+  return { ok: true, dataUrl: safeUrl };
 }
 
 export async function fetchRemoteCloudRoms(user: User): Promise<CloudRomRecord[]> {
   const client = await getSupabaseClientAsync();
   if (!client) return [];
 
-  const { data, error } = await client
+  let { data, error } = await client
     .from('cloud_rom_vault')
-    .select('*')
+    .select(
+      'rom_hash, title, custom_title, cover_url, filename, system_id, file_size_bytes, region_hint, uploaded_at, updated_at, device_label, metadata'
+    )
     .eq('user_id', user.id)
-    .order('uploaded_at', { ascending: false });
+    .order('updated_at', { ascending: false });
+
+  // Backward-compatible fallback if v2 migration hasn't been executed yet
+  if (error) {
+    const fallback = await client
+      .from('cloud_rom_vault')
+      .select(
+        'rom_hash, title, filename, system_id, file_size_bytes, region_hint, uploaded_at, device_label'
+      )
+      .eq('user_id', user.id)
+      .order('uploaded_at', { ascending: false });
+    data = fallback.data as typeof data;
+    error = fallback.error;
+  }
 
   if (error || !data) return [];
 
-  return data.map((row) => ({
-    id: `rom-${String(row.rom_hash).slice(0, 12)}`,
-    romHash: String(row.rom_hash).toLowerCase(),
-    title: row.title || row.filename || 'Untitled Cartridge',
-    filename: row.filename || `${row.rom_hash}.bin`,
-    systemId: row.system_id as SystemId,
-    fileSizeBytes: Number(row.file_size_bytes) || 0,
-    regionHint: row.region_hint || 'Unknown Region',
-    uploadedAt: row.uploaded_at || new Date().toISOString(),
-    deviceLabel: row.device_label || 'Cloud Device',
-  }));
+  return (data as unknown as Array<Record<string, unknown>>).map((row) => {
+    const romHash = String(row.rom_hash || '').toLowerCase();
+    const rawMeta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Partial<GameMetadataRecord>;
+    return {
+      id: `rom-${romHash.slice(0, 12)}`,
+      romHash,
+      title: String(row.title || row.filename || 'Untitled Cartridge'),
+      customTitle: typeof row.custom_title === 'string' && row.custom_title ? row.custom_title : undefined,
+      coverUrl: typeof row.cover_url === 'string' && row.cover_url ? sanitizeCoverUrl(row.cover_url) : undefined,
+      metadata: rawMeta,
+      filename: String(row.filename || `${romHash}.bin`),
+      systemId: String(row.system_id || 'gba') as SystemId,
+      fileSizeBytes: Number(row.file_size_bytes) || 0,
+      regionHint: String(row.region_hint || 'Unknown Region'),
+      uploadedAt: String(row.uploaded_at || new Date().toISOString()),
+      updatedAt: String(row.updated_at || row.uploaded_at || new Date().toISOString()),
+      deviceLabel: String(row.device_label || 'Cloud Device'),
+    };
+  });
 }
 
 export async function downloadRomFromRemoteBucket(
@@ -627,5 +859,434 @@ export async function deleteRomFromRemoteBucket(user: User, romHash: string): Pr
     .eq('user_id', user.id)
     .eq('rom_hash', safeHash)
     .then(() => {});
+}
+
+// ----------------------------------------------------------------------------
+// Profile Companion / Onboarding Persistence
+// ----------------------------------------------------------------------------
+export async function fetchSupabaseProfileExtras(user: User): Promise<{
+  companionConfig: CompanionConfig | null;
+  onboardingCompleted: boolean | null;
+  rexName: string | null;
+  soulLinkWins: number;
+  soulLinkLosses: number;
+}> {
+  const client = await getSupabaseClientAsync();
+  if (!client) {
+    return { companionConfig: null, onboardingCompleted: null, rexName: null, soulLinkWins: 0, soulLinkLosses: 0 };
+  }
+  const { data, error } = await client
+    .from('profiles')
+    .select('companion_config, onboarding_completed, rex_name, soul_link_wins, soul_link_losses')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (error || !data) {
+    return { companionConfig: null, onboardingCompleted: null, rexName: null, soulLinkWins: 0, soulLinkLosses: 0 };
+  }
+
+  const rawCfg =
+    data.companion_config && typeof data.companion_config === 'object'
+      ? (data.companion_config as Partial<CompanionConfig>)
+      : null;
+
+  return {
+    companionConfig: rawCfg
+      ? {
+          ...DEFAULT_COMPANION_CONFIG,
+          ...rawCfg,
+          name: typeof data.rex_name === 'string' && data.rex_name ? data.rex_name : rawCfg.name || 'Rex',
+        }
+      : null,
+    onboardingCompleted:
+      typeof data.onboarding_completed === 'boolean' ? data.onboarding_completed : null,
+    rexName: typeof data.rex_name === 'string' ? data.rex_name : null,
+    soulLinkWins: Number(data.soul_link_wins) || 0,
+    soulLinkLosses: Number(data.soul_link_losses) || 0,
+  };
+}
+
+export async function saveSupabaseProfileExtras(
+  user: User,
+  updates: {
+    companion?: CompanionConfig;
+    onboardingCompleted?: boolean;
+    rexName?: string;
+    soulLinkWins?: number;
+    soulLinkLosses?: number;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Cloud profile service unavailable.' };
+
+  const payload: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (updates.companion) payload.companion_config = updates.companion;
+  if (typeof updates.onboardingCompleted === 'boolean') {
+    payload.onboarding_completed = updates.onboardingCompleted;
+  }
+  if (typeof updates.rexName === 'string') {
+    payload.rex_name = sanitizePlainText(updates.rexName, 32) || 'Rex';
+  }
+  if (typeof updates.soulLinkWins === 'number') payload.soul_link_wins = updates.soulLinkWins;
+  if (typeof updates.soulLinkLosses === 'number') payload.soul_link_losses = updates.soulLinkLosses;
+
+  const { data, error } = await client
+    .from('profiles')
+    .update(payload)
+    .eq('id', user.id)
+    .select('id')
+    .single();
+
+  if (error || !data) {
+    return { ok: false, error: 'Could not sync companion settings to cloud profile.' };
+  }
+  return { ok: true };
+}
+
+// ----------------------------------------------------------------------------
+// Party Rooms & Soul Link Persistence
+// ----------------------------------------------------------------------------
+export async function createSupabasePartyRoom(
+  user: User,
+  params: {
+    code: string;
+    hostUsername: string;
+    title: string;
+    gameHash?: string | null;
+    gameTitle?: string | null;
+    systemId?: SystemId | null;
+    allowCrowdModifiers?: boolean;
+  }
+): Promise<{ ok: boolean; room?: PartyRoomRecord; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Realtime party directory unavailable.' };
+
+  const now = new Date().toISOString();
+  const cleanCode = params.code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  const { data, error } = await client
+    .from('party_rooms')
+    .upsert(
+      {
+        code: cleanCode,
+        host_id: user.id,
+        host_username: sanitizePlainText(params.hostUsername, 40) || 'player',
+        title: sanitizePlainText(params.title, 100) || 'Couch Co-Op Room',
+        game_hash: params.gameHash || null,
+        game_title: params.gameTitle ? sanitizePlainText(params.gameTitle, 140) : null,
+        system_id: params.systemId || null,
+        allow_crowd_modifiers: params.allowCrowdModifiers ?? true,
+        is_active: true,
+        updated_at: now,
+      },
+      { onConflict: 'code' }
+    )
+    .select('id, code, host_id, host_username, title, game_hash, game_title, system_id, allow_crowd_modifiers, is_active, created_at, updated_at')
+    .single();
+
+  if (error || !data) {
+    return { ok: false, error: 'Could not register party room.' };
+  }
+  return {
+    ok: true,
+    room: {
+      id: data.id,
+      code: data.code,
+      hostId: data.host_id,
+      hostUsername: data.host_username,
+      title: data.title,
+      gameHash: data.game_hash,
+      gameTitle: data.game_title,
+      systemId: (data.system_id as SystemId) || null,
+      allowCrowdModifiers: Boolean(data.allow_crowd_modifiers),
+      isActive: Boolean(data.is_active),
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+    },
+  };
+}
+
+export async function getSupabasePartyRoom(code: string): Promise<PartyRoomRecord | null> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return null;
+  const cleanCode = code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  if (!cleanCode) return null;
+
+  const { data, error } = await client
+    .from('party_rooms')
+    .select('id, code, host_id, host_username, title, game_hash, game_title, system_id, allow_crowd_modifiers, is_active, created_at, updated_at')
+    .eq('code', cleanCode)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return {
+    id: data.id,
+    code: data.code,
+    hostId: data.host_id,
+    hostUsername: data.host_username,
+    title: data.title,
+    gameHash: data.game_hash,
+    gameTitle: data.game_title,
+    systemId: (data.system_id as SystemId) || null,
+    allowCrowdModifiers: Boolean(data.allow_crowd_modifiers),
+    isActive: Boolean(data.is_active),
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+  };
+}
+
+export async function upsertSupabaseSoulLink(
+  user: User,
+  session: {
+    roomCode: string;
+    romTitle: string;
+    encounters: SoulLinkEncounter[];
+    status: 'active' | 'completed' | 'failed';
+    partnerId?: string | null;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Cloud Soul Link sync unavailable.' };
+
+  const cleanCode = session.roomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  const { data, error } = await client
+    .from('soul_links')
+    .upsert(
+      {
+        room_code: cleanCode,
+        host_id: user.id,
+        partner_id: session.partnerId ?? null,
+        rom_title: sanitizePlainText(session.romTitle, 140),
+        encounters: session.encounters,
+        status: session.status,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'room_code' }
+    )
+    .select('room_code')
+    .single();
+
+  if (error || !data) return { ok: false, error: 'Could not sync Soul Link encounters.' };
+  return { ok: true };
+}
+
+export async function fetchSupabaseSoulLink(roomCode: string): Promise<SoulLinkSession | null> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return null;
+  const cleanCode = roomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  if (!cleanCode) return null;
+
+  const { data, error } = await client
+    .from('soul_links')
+    .select('room_code, host_id, partner_id, rom_title, encounters, status, updated_at')
+    .eq('room_code', cleanCode)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return {
+    roomCode: data.room_code,
+    hostId: data.host_id,
+    partnerId: data.partner_id,
+    romTitle: data.rom_title,
+    encounters: Array.isArray(data.encounters) ? (data.encounters as SoulLinkEncounter[]) : [],
+    status: (data.status as 'active' | 'completed' | 'failed') || 'active',
+    updatedAt: data.updated_at,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Social Community Posts (Checkpoints, Game Genie Codes, Soul Link Recaps)
+// ----------------------------------------------------------------------------
+export async function publishSupabaseActivityPost(
+  user: User,
+  post: {
+    username: string;
+    displayName: string;
+    postType: 'checkpoint' | 'cheat_code' | 'soul_link_recap' | 'shared_game' | 'milestone';
+    title: string;
+    body: string;
+    romHash?: string;
+    systemId?: SystemId;
+    payload?: Record<string, unknown>;
+  }
+): Promise<{ ok: boolean; postId?: string; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Community sync unavailable.' };
+
+  const { data, error } = await client
+    .from('activity_posts')
+    .insert({
+      user_id: user.id,
+      username: sanitizePlainText(post.username, 40) || 'player',
+      display_name: sanitizePlainText(post.displayName, 60) || 'Player',
+      post_type: post.postType,
+      title: sanitizePlainText(post.title, 160),
+      body: sanitizePlainText(post.body, 800),
+      rom_hash: post.romHash ? post.romHash.toLowerCase().slice(0, 64) : null,
+      system_id: post.systemId || null,
+      payload: post.payload || {},
+      visibility: 'public',
+    })
+    .select('id')
+    .single();
+
+  if (error || !data) return { ok: false, error: 'Could not publish community post.' };
+  return { ok: true, postId: data.id };
+}
+
+export async function fetchSupabaseActivityFeed(limit = 30): Promise<SocialActivityItem[]> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return [];
+
+  const { data: posts, error } = await client
+    .from('activity_posts')
+    .select('id, user_id, username, display_name, post_type, title, body, rom_hash, system_id, payload, visibility, created_at')
+    .eq('visibility', 'public')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error || !posts || posts.length === 0) return [];
+
+  const postIds = posts.map((p) => p.id);
+  const [likesRes, commentsRes] = await Promise.all([
+    client.from('activity_likes').select('post_id, user_id').in('post_id', postIds),
+    client
+      .from('activity_comments')
+      .select('id, post_id, user_id, username, display_name, body, created_at')
+      .in('post_id', postIds)
+      .order('created_at', { ascending: true }),
+  ]);
+
+  const likesByPost = new Map<string, string[]>();
+  for (const row of likesRes.data || []) {
+    const list = likesByPost.get(row.post_id) || [];
+    list.push(row.user_id);
+    likesByPost.set(row.post_id, list);
+  }
+
+  const commentsByPost = new Map<string, SocialActivityItem['comments']>();
+  for (const row of commentsRes.data || []) {
+    const list = commentsByPost.get(row.post_id) || [];
+    list.push({
+      id: row.id,
+      userId: row.user_id,
+      username: row.username,
+      displayName: row.display_name,
+      body: row.body,
+      createdAt: row.created_at,
+    });
+    commentsByPost.set(row.post_id, list);
+  }
+
+  return posts.map((p) => ({
+    id: p.id,
+    userId: p.user_id,
+    username: p.username,
+    displayName: p.display_name,
+    companion: DEFAULT_COMPANION_CONFIG,
+    activityType: p.post_type as SocialActivityItem['activityType'],
+    title: p.title,
+    subtitle: p.body || '',
+    romHash: p.rom_hash || undefined,
+    systemId: (p.system_id as SystemId) || undefined,
+    payload: (p.payload && typeof p.payload === 'object' ? p.payload : {}) as Record<string, unknown>,
+    visibility: (p.visibility as SocialActivityItem['visibility']) || 'public',
+    likes: likesByPost.get(p.id) || [],
+    comments: commentsByPost.get(p.id) || [],
+    createdAt: p.created_at,
+    source: 'cloud',
+  }));
+}
+
+export async function toggleSupabaseActivityLike(
+  user: User,
+  postId: string,
+  currentlyLiked: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Unavailable' };
+
+  if (currentlyLiked) {
+    const { error } = await client
+      .from('activity_likes')
+      .delete()
+      .eq('post_id', postId)
+      .eq('user_id', user.id);
+    if (error) return { ok: false, error: error.message };
+  } else {
+    const { error } = await client
+      .from('activity_likes')
+      .insert({ post_id: postId, user_id: user.id });
+    if (error && !error.message.includes('duplicate')) {
+      return { ok: false, error: error.message };
+    }
+  }
+  return { ok: true };
+}
+
+export async function addSupabaseActivityComment(
+  user: User,
+  postId: string,
+  username: string,
+  displayName: string,
+  body: string
+): Promise<{ ok: boolean; commentId?: string; error?: string }> {
+  const client = await getSupabaseClientAsync();
+  if (!client) return { ok: false, error: 'Unavailable' };
+  const cleanBody = sanitizePlainText(body, 400);
+  if (!cleanBody) return { ok: false, error: 'Comment cannot be empty.' };
+
+  const { data, error } = await client
+    .from('activity_comments')
+    .insert({
+      post_id: postId,
+      user_id: user.id,
+      username: sanitizePlainText(username, 40) || 'player',
+      display_name: sanitizePlainText(displayName, 60) || 'Player',
+      body: cleanBody,
+    })
+    .select('id')
+    .single();
+
+  if (error || !data) return { ok: false, error: 'Could not post comment.' };
+  return { ok: true, commentId: data.id };
+}
+
+export async function fetchCommunityCheatsForRom(romHash: string): Promise<CommunityCheatCode[]> {
+  const client = await getSupabaseClientAsync();
+  if (!client || !romHash) return [];
+
+  const { data, error } = await client
+    .from('activity_posts')
+    .select('id, user_id, username, display_name, title, body, rom_hash, system_id, payload, created_at')
+    .eq('post_type', 'cheat_code')
+    .eq('rom_hash', romHash.toLowerCase())
+    .eq('visibility', 'public')
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  if (error || !data) return [];
+
+  return data
+    .map((row) => {
+      const p = (row.payload && typeof row.payload === 'object' ? row.payload : {}) as Record<string, unknown>;
+      const codeValue = typeof p.codeValue === 'string' ? p.codeValue : '';
+      if (!codeValue) return null;
+      return {
+        id: row.id,
+        userId: row.user_id,
+        username: row.username,
+        displayName: row.display_name,
+        romHash: String(row.rom_hash || romHash),
+        systemId: (row.system_id as SystemId) || 'gba',
+        name: typeof p.name === 'string' ? p.name : row.title,
+        codeFormat: typeof p.codeFormat === 'string' ? p.codeFormat : 'Action Replay',
+        codeValue,
+        notes: row.body || undefined,
+        createdAt: row.created_at,
+      } as CommunityCheatCode;
+    })
+    .filter((item): item is CommunityCheatCode => item !== null);
 }
 

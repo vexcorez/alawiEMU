@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Gamepad2,
+  IdCard,
   Settings,
   Sparkles,
   Star,
@@ -19,12 +20,14 @@ import { formatDurationCompact } from '../lib/statsLogic';
 import { CONSOLE_SYSTEMS } from '../lib/systems';
 import { DinoSprite } from './DinoSprite';
 import { RevealBlock, TactileButton } from './MotionPrimitives';
+import { PlayerCardModal } from './PlayerCardModal';
 
 interface ProfileViewProps {
   username: string;
   currentUser: PlatformUser | null;
   onNavigate: (path: string) => void;
   onAchievementsUnlocked: (records?: UserAchievementRecord[]) => void;
+  onPlayerCardExported?: () => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -32,9 +35,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   currentUser,
   onNavigate,
   onAchievementsUnlocked,
+  onPlayerCardExported,
 }) => {
   const [profile, setProfile] = useState<PublicProfileSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -143,6 +148,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCardModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-neutral-50 dark:bg-[#111214] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+          >
+            <IdCard className="w-3.5 h-3.5 text-[#D4441F] dark:text-[#FF7A52]" />
+            <span>Trainer Card</span>
+          </button>
+
           {isOwnProfile ? (
             <>
               <TactileButton
@@ -187,6 +201,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </div>
       </RevealBlock>
+
+      <PlayerCardModal
+        open={cardModalOpen}
+        profile={profile}
+        onClose={() => setCardModalOpen(false)}
+        onExported={onPlayerCardExported}
+      />
 
       {/* Live Currently Playing */}
       {profile.currentlyPlaying && (

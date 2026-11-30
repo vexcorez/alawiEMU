@@ -96,7 +96,7 @@ function findEnvBySuffix(suffixes: string[]): string {
 }
 
 function getCloudConfig(): { url: string; anonKey: string; serviceKey: string } {
-  const url = (
+  let url = (
     cleanEnvValue(process.env.VITE_SUPABASE_URL) ||
     cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
     cleanEnvValue(process.env.SUPABASE_URL) ||
@@ -104,6 +104,10 @@ function getCloudConfig(): { url: string; anonKey: string; serviceKey: string } 
     cleanEnvValue(process.env.PUBLIC_SUPABASE_URL) ||
     findEnvBySuffix(['SUPABASE_URL', 'SUPABASE_PROJECT_URL'])
   ).replace(/\/$/, '');
+
+  if (url && !url.startsWith('http://') && !url.startsWith('https://') && url.includes('.supabase.')) {
+    url = `https://${url}`;
+  }
 
   const anonKey =
     cleanEnvValue(process.env.VITE_SUPABASE_ANON_KEY) ||
@@ -610,9 +614,12 @@ export function createApp(): express.Express {
     const urlConfigured = Boolean(url.startsWith('https://'));
     const anonKeyConfigured = anonKey.length > 16;
     const serviceKeyConfigured = serviceKey.length > 16;
+    const hasAnyCloudEnv = Object.keys(process.env).some((k) => k.toUpperCase().includes('SUPA'));
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
+      environment: process.env.VERCEL_ENV || (process.env.VERCEL ? 'vercel' : 'standalone'),
+      hasAnyCloudEnv,
       urlConfigured,
       anonKeyConfigured,
       serviceKeyConfigured,

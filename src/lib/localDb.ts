@@ -1,6 +1,5 @@
 import {
   computeFastChecksum,
-  detectRomSystem,
   resolveSaveConflict,
   type SaveSlotRecord,
 } from './emulatorLogic';
@@ -14,10 +13,13 @@ import {
 } from './platformApi';
 import type {
   CloudRomRecord,
+  GameMetadataRecord,
   RomCloudStatus,
   RomEntry,
   SaveSlotBackupRecord,
 } from './platformTypes';
+import { cleanNoIntroTitle } from './romSanitizer';
+import { inspectRomInWorker, type RomProgressEvent } from './romWorkerClient';
 import { mergeLocalAndCloudRoms } from './statsLogic';
 import {
   base64ToUint8Array,
@@ -35,11 +37,14 @@ import {
   type CloudCheatRecord,
 } from './supabase';
 
-export type { RomCloudStatus, RomEntry };
+export type { RomCloudStatus, RomEntry, RomProgressEvent };
 export { base64ToUint8Array, mergeLocalAndCloudRoms, uint8ArrayToBase64 };
 
 const DB_NAME = 'alawiemu_vault_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
+
+// In-memory digest cache to skip redundant network writes during 6-second SRAM polls
+const lastSyncedSaveDigestBySlot = new Map<string, string>();
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -60,6 +65,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains('cheats')) {
         db.createObjectStore('cheats', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('game_metadata')) {
+        db.createObjectStore('game_metadata', { keyPath: 'romHash' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -134,32 +142,42 @@ export async function getRomBinary(id: string): Promise<ArrayBuffer | null> {
   }
 }
 
-export async function importRomFile(file: File): Promise<RomEntry> {
-  const buffer = await file.arrayBuffer();
-  const headerSlice = new Uint8Array(buffer.slice(0, Math.min(buffer.byteLength, 512)));
-  const detected = detectRomSystem(file.name, headerSlice);
-
-  let romHash: string;
+export async function listLocalGameMetadata(): Promise<GameMetadataRecord[]> {
   try {
-    const sample = buffer.byteLength > 2 * 1024 * 1024 ? buffer.slice(0, 2 * 1024 * 1024) : buffer;
-    const digest = await crypto.subtle.digest('SHA-256', sample);
-    romHash = Array.from(new Uint8Array(digest))
-      .slice(0, 16)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    return await idbGetAll<GameMetadataRecord>('game_metadata');
   } catch {
-    romHash = computeFastChecksum(headerSlice) + file.size.toString(16);
+    return [];
   }
+}
+
+export async function putLocalGameMetadata(record: GameMetadataRecord): Promise<void> {
+  try {
+    await idbPut('game_metadata', {
+      ...record,
+      updatedAt: record.updatedAt || new Date().toISOString(),
+    });
+  } catch {
+    // Ignore local cache write errors
+  }
+}
+
+export async function importRomFile(
+  file: File,
+  onProgress?: (event: RomProgressEvent) => void
+): Promise<RomEntry> {
+  onProgress?.({ stage: 'Reading cartridge binary...', percent: 10 });
+  const buffer = await file.arrayBuffer();
+  const inspected = await inspectRomInWorker(file.name, file.size, buffer, onProgress);
 
   const now = new Date().toISOString();
   const entry: RomEntry = {
-    id: `rom-${romHash.slice(0, 12)}`,
-    romHash,
-    title: detected.detectedTitle,
+    id: `rom-${inspected.romHash.slice(0, 12)}`,
+    romHash: inspected.romHash,
+    title: cleanNoIntroTitle(inspected.detectedTitle || file.name),
     filename: file.name,
-    systemId: detected.systemId,
+    systemId: inspected.systemId,
     fileSizeBytes: file.size,
-    regionHint: detected.regionHint,
+    regionHint: inspected.regionHint,
     addedAt: now,
     lastPlayedAt: now,
     playTimeSeconds: 0,
@@ -168,6 +186,39 @@ export async function importRomFile(file: File): Promise<RomEntry> {
 
   await idbPut('roms', entry);
   await idbPut('rom_blobs', { id: entry.id, buffer });
+  return entry;
+}
+
+export async function importRomBuffer(params: {
+  filename: string;
+  buffer: ArrayBuffer;
+  titleOverride?: string;
+  isDemoCartridge?: boolean;
+  onProgress?: (event: RomProgressEvent) => void;
+}): Promise<RomEntry> {
+  const inspected = await inspectRomInWorker(
+    params.filename,
+    params.buffer.byteLength,
+    params.buffer,
+    params.onProgress
+  );
+  const now = new Date().toISOString();
+  const entry: RomEntry = {
+    id: `rom-${inspected.romHash.slice(0, 12)}`,
+    romHash: inspected.romHash,
+    title: params.titleOverride || cleanNoIntroTitle(inspected.detectedTitle || params.filename),
+    filename: params.filename,
+    systemId: inspected.systemId,
+    fileSizeBytes: params.buffer.byteLength,
+    regionHint: inspected.regionHint,
+    addedAt: now,
+    lastPlayedAt: now,
+    playTimeSeconds: 0,
+    cloudSyncStatus: 'local',
+    isDemoCartridge: params.isDemoCartridge,
+  };
+  await idbPut('roms', entry);
+  await idbPut('rom_blobs', { id: entry.id, buffer: params.buffer });
   return entry;
 }
 
@@ -424,13 +475,26 @@ export async function commitSaveSlot(params: {
   payloadBase64: string;
   byteSize: number;
   thumbnailDataUrl?: string;
+  skipIfUnchanged?: boolean;
 }): Promise<SaveSlotRecord> {
   const checksum = computeFastChecksum(params.payloadBase64);
   const now = new Date().toISOString();
   const id = `${params.rom.romHash}:${params.saveType}:${params.slotNumber}`;
 
-  // Automatically archive previous version before replacing (skip noisy rapid auto-save duplicates)
+  // 6-second SRAM poll deduplication: abort redundant network writes if bytes match last synced digest
   const existing = await idbGet<SaveSlotRecord>('saves', id).catch(() => undefined);
+  const lastDigest = lastSyncedSaveDigestBySlot.get(id) ?? existing?.checksum;
+  if (
+    params.skipIfUnchanged &&
+    params.saveType === 'sram' &&
+    existing &&
+    lastDigest === checksum &&
+    existing.syncStatus === 'synced'
+  ) {
+    return existing;
+  }
+
+  // Automatically archive previous version before replacing (skip noisy rapid auto-save duplicates)
   const existingAgeMs = existing ? Date.now() - Date.parse(existing.updatedAt) : Infinity;
   const shouldBackup =
     existing &&
@@ -480,6 +544,7 @@ export async function commitSaveSlot(params: {
     const cloudResult = await pushSaveToSupabase(cloudUser, record);
     if (cloudResult.ok) {
       record.syncStatus = 'synced';
+      lastSyncedSaveDigestBySlot.set(id, checksum);
       await idbPut('saves', record);
     }
   }
@@ -489,6 +554,7 @@ export async function commitSaveSlot(params: {
     const platformRes = await pushPlatformCloudSave(record);
     if (platformRes.saved) {
       record.syncStatus = 'synced';
+      lastSyncedSaveDigestBySlot.set(id, checksum);
       await idbPut('saves', record);
     }
   }

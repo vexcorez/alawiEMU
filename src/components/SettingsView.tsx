@@ -25,6 +25,7 @@ interface SettingsViewProps {
   }) => Promise<{ error?: string }>;
   onSignOut: () => Promise<void>;
   onNavigate: (path: string) => void;
+  onReplayOnboarding?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -34,6 +35,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSaveProfile,
   onSignOut,
   onNavigate,
+  onReplayOnboarding,
 }) => {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [username, setUsername] = useState(user.username);
@@ -297,14 +299,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Show interactive dinosaur companion widget</span>
             </label>
 
-            <button
-              type="button"
-              onClick={() => onNavigate('/companion')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Open Companion Customization Studio</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate('/companion')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Open Companion Studio</span>
+              </button>
+              {onReplayOnboarding && (
+                <button
+                  type="button"
+                  onClick={onReplayOnboarding}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+                >
+                  <span>Replay Boot Setup</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-4">
