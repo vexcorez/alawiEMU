@@ -1,21 +1,13 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { AchievementToast } from './components/AchievementToast';
-import { AchievementsView } from './components/AchievementsView';
 import { AppShell, type AppRoute } from './components/AppShell';
-import { AuthView } from './components/AuthView';
+import { CommandPalette } from './components/CommandPalette';
 import type { JumpInCheckpointPayload } from './components/CommunityView';
 import { DinoCompanionWidget } from './components/DinoCompanionWidget';
-import { GameDetailView } from './components/GameDetailView';
-import { HowItWorksView } from './components/HowItWorksView';
 import { LandingView } from './components/LandingView';
-import { LegalView } from './components/LegalView';
-import { LibraryView } from './components/LibraryView';
 import { NotFoundView } from './components/NotFoundView';
 import { OnboardingModal } from './components/OnboardingModal';
-import { ProfileView } from './components/ProfileView';
-import { SavesVaultView } from './components/SavesVaultView';
-import { SettingsView } from './components/SettingsView';
 import {
   ACHIEVEMENT_DEFINITIONS,
   type AchievementDefinition,
@@ -37,15 +29,19 @@ import {
   removeUserRom,
   syncRomToCloudVault,
   touchRomLastPlayed,
+  wipeAllLocalBrowserData,
   type RomEntry,
 } from './lib/localDb';
 import {
   bridgeExternalSession,
+  exportMyAccountData,
   fetchWorkspaceState,
   getAuthToken,
   mutateCollection,
   patchMyProfile,
+  requestDeleteMyData,
   setAuthToken,
+  syncAchievementsToServer,
   upsertMyGameMetadata,
 } from './lib/platformApi';
 import {
@@ -65,16 +61,21 @@ import {
 import { playSecretChime } from './lib/retroAudio';
 import {
   fetchRemoteCloudRoms,
+  fetchRemoteRomLibrary,
+  fetchSupabaseAchievements,
   fetchSupabaseProfileExtras,
   getCurrentCloudAccessToken,
   getCurrentSupabaseUser,
+  publishSupabaseActivityPost,
+  saveSupabaseFullProfile,
   saveSupabaseProfileExtras,
   signOutSupabase,
+  syncSupabaseAchievements,
   upsertCloudRomMetadata,
 } from './lib/supabase';
 import { ACCEPTED_ROM_EXTENSIONS, CONSOLE_SYSTEMS, type SystemId } from './lib/systems';
 
-// Code-split heavy interactive routes via React.lazy + Suspense
+// Code-split heavy & secondary routes via React.lazy + Suspense
 const EmulatorStage = lazy(() =>
   import('./components/EmulatorStage').then((m) => ({ default: m.EmulatorStage }))
 );
@@ -90,6 +91,41 @@ const PartyRoomView = lazy(() =>
 const CompanionStudioView = lazy(() =>
   import('./components/CompanionStudioView').then((m) => ({ default: m.CompanionStudioView }))
 );
+const LibraryView = lazy(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const SavesVaultView = lazy(() =>
+  import('./components/SavesVaultView').then((m) => ({ default: m.SavesVaultView }))
+);
+const AchievementsView = lazy(() =>
+  import('./components/AchievementsView').then((m) => ({ default: m.AchievementsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const GameDetailView = lazy(() =>
+  import('./components/GameDetailView').then((m) => ({ default: m.GameDetailView }))
+);
+const HowItWorksView = lazy(() =>
+  import('./components/HowItWorksView').then((m) => ({ default: m.HowItWorksView }))
+);
+const LegalView = lazy(() =>
+  import('./components/LegalView').then((m) => ({ default: m.LegalView }))
+);
+const AuthView = lazy(() =>
+  import('./components/AuthView').then((m) => ({ default: m.AuthView }))
+);
+
+function safeDecodeSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return null;
+  }
+}
 
 interface ParsedLocation {
   route: AppRoute;
@@ -196,7 +232,7 @@ function parseBrowserLocation(): ParsedLocation {
   const pathname = window.location.pathname || '/';
   const params = new URLSearchParams(window.location.search);
 
-  const rawSystem = params.get('system') || 'all';
+  const rawSystem = params.get('system') || params.get('sys') || 'all';
   const systemFilter: 'all' | SystemId =
     rawSystem === 'all' || rawSystem in CONSOLE_SYSTEMS
       ? (rawSystem as 'all' | SystemId)
@@ -245,9 +281,13 @@ function parseBrowserLocation(): ParsedLocation {
     return { route: 'party', paramId: null, systemFilter, searchQuery, playGate, partyCode, pathname };
   }
   if (pathname.startsWith('/party/')) {
-    const code = decodeURIComponent(pathname.slice('/party/'.length)).trim().toUpperCase();
+    const decoded = safeDecodeSegment(pathname.slice('/party/'.length));
+    if (decoded === null) {
+      return { route: 'not-found', paramId: null, systemFilter, searchQuery, playGate, partyCode, pathname };
+    }
+    const code = decoded.toUpperCase();
     return {
-      route: 'party',
+      route: code ? 'party' : 'not-found',
       paramId: code || null,
       systemFilter,
       searchQuery,
@@ -275,7 +315,7 @@ function parseBrowserLocation(): ParsedLocation {
     return { route: 'profile', paramId: null, systemFilter, searchQuery, playGate, partyCode, pathname };
   }
   if (pathname.startsWith('/u/')) {
-    const username = decodeURIComponent(pathname.slice('/u/'.length)).trim();
+    const username = safeDecodeSegment(pathname.slice('/u/'.length));
     return {
       route: username ? 'profile' : 'not-found',
       paramId: username || null,
@@ -287,7 +327,7 @@ function parseBrowserLocation(): ParsedLocation {
     };
   }
   if (pathname.startsWith('/game/')) {
-    const gameId = decodeURIComponent(pathname.slice('/game/'.length)).trim();
+    const gameId = safeDecodeSegment(pathname.slice('/game/'.length));
     return {
       route: gameId ? 'game' : 'not-found',
       paramId: gameId || null,
@@ -299,7 +339,7 @@ function parseBrowserLocation(): ParsedLocation {
     };
   }
   if (pathname.startsWith('/play/')) {
-    const playRomId = decodeURIComponent(pathname.slice('/play/'.length)).trim();
+    const playRomId = safeDecodeSegment(pathname.slice('/play/'.length));
     return {
       route: playRomId ? 'play' : 'not-found',
       paramId: playRomId || null,
@@ -316,6 +356,7 @@ function parseBrowserLocation(): ParsedLocation {
 
 export default function App() {
   const [loc, setLoc] = useState<ParsedLocation>(() => parseBrowserLocation());
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [user, setUser] = useState<PlatformUser | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = window.localStorage.getItem('alawiemu-theme');
@@ -341,6 +382,7 @@ export default function App() {
   const [milestones, setMilestones] = useState<UserMilestoneRecord[]>([]);
   const [snapshot, setSnapshot] = useState<UserEvaluationSnapshot>(EMPTY_SNAPSHOT);
   const [loadingVault, setLoadingVault] = useState(true);
+  const [authHydrated, setAuthHydrated] = useState(false);
 
   // Guest companion preferences (synced to user.companion when signed in)
   const [guestCompanion, setGuestCompanion] = useState<CompanionConfig>(DEFAULT_COMPANION_CONFIG);
@@ -349,6 +391,8 @@ export default function App() {
   const [toastAchievement, setToastAchievement] = useState<AchievementDefinition | null>(null);
 
   const [activeRom, setActiveRom] = useState<RomEntry | null>(null);
+  const activeRomRef = useRef<RomEntry | null>(null);
+  activeRomRef.current = activeRom;
   const [romLookupDone, setRomLookupDone] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -404,6 +448,12 @@ export default function App() {
 
       setToastAchievement(def);
       triggerCompanionReaction('celebrating', `Unlocked "${def.title}"!`);
+      if (records && records.length > 0) {
+        void syncAchievementsToServer(records);
+        void getCurrentSupabaseUser().then((sbUser) => {
+          if (sbUser) void syncSupabaseAchievements(sbUser, records, []);
+        });
+      }
       window.setTimeout(() => {
         setToastAchievement((curr) => (curr?.id === def.id ? null : curr));
       }, 5500);
@@ -492,6 +542,17 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
   const navigate = useCallback((path: string, replace = false) => {
     if (replace) {
       window.history.replaceState({}, '', path);
@@ -501,6 +562,57 @@ export default function App() {
     setLoc(parseBrowserLocation());
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
+
+  const buildFallbackUserFromSupabase = useCallback(
+    (
+      remoteUser: NonNullable<Awaited<ReturnType<typeof getCurrentSupabaseUser>>>,
+      profileExtras: Awaited<ReturnType<typeof fetchSupabaseProfileExtras>> | null
+    ): PlatformUser => {
+      const meta = (remoteUser.user_metadata ?? {}) as {
+        display_name?: string;
+        username?: string;
+      };
+      const patch = profileExtras?.profilePatch;
+      const emailPrefix = remoteUser.email ? remoteUser.email.split('@')[0] : 'player';
+      const fallbackUsername =
+        (patch?.username || meta.username || emailPrefix || 'player')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '')
+          .slice(0, 24) || `player_${remoteUser.id.slice(0, 6)}`;
+      const fallbackDisplayName =
+        patch?.displayName || meta.display_name || emailPrefix || 'Player';
+      const nowIso = new Date().toISOString();
+
+      return {
+        id: remoteUser.id,
+        email: remoteUser.email || '',
+        username: fallbackUsername,
+        displayName: fallbackDisplayName,
+        bio: patch?.bio ?? '',
+        favoriteConsoles: patch?.favoriteConsoles ?? [],
+        favoriteGames: patch?.favoriteGames ?? [],
+        currentlyPlaying: null,
+        privacy: patch?.privacy ?? {
+          profileVisibility: 'public',
+          showActivity: true,
+          showCurrentlyPlaying: true,
+          showStats: true,
+        },
+        companion: profileExtras?.companionConfig
+          ? { ...DEFAULT_COMPANION_CONFIG, ...profileExtras.companionConfig }
+          : DEFAULT_COMPANION_CONFIG,
+        onboardingCompleted: profileExtras?.onboardingCompleted ?? true,
+        soulLinkWins: profileExtras?.soulLinkWins ?? 0,
+        soulLinkLosses: profileExtras?.soulLinkLosses ?? 0,
+        performancePreset: patch?.performancePreset ?? 'balanced',
+        preferredShader: patch?.preferredShader ?? 'clean',
+        createdAt: remoteUser.created_at || nowIso,
+        lastActiveAt: nowIso,
+        devices: [detectDeviceLabel()],
+      };
+    },
+    []
+  );
 
   const refreshData = useCallback(async () => {
     setLoadingVault(true);
@@ -516,17 +628,55 @@ export default function App() {
         ]);
       setLocalSaves(rawLocalSaves);
 
+      if (remoteUser && !getAuthToken()) {
+        const token = await getCurrentCloudAccessToken();
+        if (token) {
+          await bridgeExternalSession(token, detectDeviceLabel()).catch(() => {});
+        }
+      }
+
       const hasToken = Boolean(getAuthToken());
-      const [remoteBucketRoms, profileExtras, ws] = await Promise.all([
+      const [remoteBucketRoms, remoteLibRows, profileExtras, sbAch, initialWs] = await Promise.all([
         remoteUser ? fetchRemoteCloudRoms(remoteUser) : Promise.resolve([] as CloudRomRecord[]),
+        remoteUser ? fetchRemoteRomLibrary(remoteUser) : Promise.resolve([] as GameMetadataRecord[]),
         remoteUser ? fetchSupabaseProfileExtras(remoteUser) : Promise.resolve(null),
-        hasToken ? fetchWorkspaceState() : Promise.resolve({ data: null }),
+        remoteUser
+          ? fetchSupabaseAchievements(remoteUser)
+          : Promise.resolve({ achievements: [] as UserAchievementRecord[], milestones: [] as UserMilestoneRecord[] }),
+        hasToken ? fetchWorkspaceState() : Promise.resolve({ data: undefined }),
       ]);
 
-      // Merge metadata: Supabase cloud_rom_vault is source of truth whenever remote.updatedAt >= local.updatedAt
+      let ws = initialWs;
+      if (!ws.data && remoteUser && hasToken) {
+        const token = await getCurrentCloudAccessToken();
+        if (token) {
+          const rebridged = await bridgeExternalSession(token, detectDeviceLabel()).catch(() => ({
+            user: undefined,
+          }));
+          if (rebridged.user) {
+            ws = await fetchWorkspaceState();
+          }
+        }
+      }
+
+      // Merge metadata: rom_library / cloud_rom_vault take priority when newer
       const mergedMetaMap = new Map<string, GameMetadataRecord>();
       for (const localRow of localMetaRows) {
         mergedMetaMap.set(localRow.romHash.toLowerCase(), localRow);
+      }
+      for (const libRow of remoteLibRows) {
+        const key = libRow.romHash.toLowerCase();
+        const prev = mergedMetaMap.get(key);
+        const prevTs = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+        const nextTs = libRow.lastPlayedAt ? Date.parse(libRow.lastPlayedAt) : 0;
+        if (!prev || nextTs >= prevTs) {
+          mergedMetaMap.set(key, {
+            ...prev,
+            ...libRow,
+            customTitle: libRow.customTitle || prev?.customTitle,
+            customArtworkUrl: libRow.customArtworkUrl || prev?.customArtworkUrl,
+          });
+        }
       }
       for (const wsRow of ws.data?.games ?? []) {
         const key = wsRow.romHash.toLowerCase();
@@ -599,21 +749,47 @@ export default function App() {
           (a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt)
         );
 
-        const nextUser: PlatformUser = profileExtras?.companionConfig
-          ? {
-              ...ws.data.user,
-              companion: { ...ws.data.user.companion, ...profileExtras.companionConfig },
-            }
-          : ws.data.user;
+        const cleanProfilePatch = Object.fromEntries(
+          Object.entries(profileExtras?.profilePatch || {}).filter(([, v]) => v !== undefined)
+        ) as Partial<PlatformUser>;
+
+        const nextUser: PlatformUser = {
+          ...ws.data.user,
+          ...cleanProfilePatch,
+          privacy: {
+            ...ws.data.user.privacy,
+            ...(cleanProfilePatch.privacy || {}),
+          },
+          companion: profileExtras?.companionConfig
+            ? { ...ws.data.user.companion, ...profileExtras.companionConfig }
+            : ws.data.user.companion,
+        };
+
+        const achMap = new Map<string, UserAchievementRecord>();
+        for (const a of ws.data.achievements) achMap.set(a.achievementId, a);
+        for (const a of sbAch.achievements) achMap.set(a.achievementId, a);
+        for (const a of loadLocalUnlockedAchievements()) {
+          if (!achMap.has(a.achievementId)) achMap.set(a.achievementId, a);
+        }
+        const mergedAchievements = Array.from(achMap.values());
+
+        const milMap = new Map<string, UserMilestoneRecord>();
+        for (const m of ws.data.milestones) milMap.set(m.milestoneId, m);
+        for (const m of sbAch.milestones) milMap.set(m.milestoneId, m);
+        const mergedMilestones = Array.from(milMap.values());
+
+        if (remoteUser && (mergedAchievements.length > sbAch.achievements.length || mergedMilestones.length > sbAch.milestones.length)) {
+          void syncSupabaseAchievements(remoteUser, mergedAchievements, mergedMilestones);
+        }
 
         setUser(nextUser);
-        setPerformancePreset(nextUser.performancePreset);
+        setPerformancePreset(nextUser.performancePreset || 'balanced');
         setCloudRoms(combinedCloudRoms);
         setRoms(mergeLocalAndCloudRoms(allLocalRoms, combinedCloudRoms));
         setCollections(ws.data.collections);
         setSessions(ws.data.sessions);
-        setAchievements(ws.data.achievements);
-        setMilestones(ws.data.milestones);
+        setAchievements(mergedAchievements);
+        setMilestones(mergedMilestones);
         setSnapshot(ws.data.snapshot);
         setCloudSaves(ws.data.saves);
 
@@ -646,6 +822,10 @@ export default function App() {
           announceUnlockedAchievements(ws.data.newlyUnlockedAchievements);
         }
       } else {
+        if (remoteUser) {
+          const fallbackUser = buildFallbackUserFromSupabase(remoteUser, profileExtras);
+          setUser((prev) => prev ?? fallbackUser);
+        }
         setCloudRoms(remoteBucketRoms);
         setRoms(mergeLocalAndCloudRoms(allLocalRoms, remoteBucketRoms));
         setCloudSaves([]);
@@ -656,21 +836,27 @@ export default function App() {
     } finally {
       setLoadingVault(false);
     }
-  }, [announceUnlockedAchievements]);
+  }, [announceUnlockedAchievements, buildFallbackUserFromSupabase]);
 
   // Attempt silent bridge if an existing external cloud session exists on load
   useEffect(() => {
     let active = true;
     (async () => {
-      const token = await getCurrentCloudAccessToken();
-      if (token && active) {
-        const bridged = await bridgeExternalSession(token, detectDeviceLabel());
-        if (bridged.user && active) {
-          setUser(bridged.user);
+      try {
+        const token = await getCurrentCloudAccessToken();
+        if (token && active) {
+          const bridged = await bridgeExternalSession(token, detectDeviceLabel());
+          if (bridged.user && active) {
+            setUser(bridged.user);
+          }
         }
-      }
-      if (active) {
-        await refreshData();
+        if (active) {
+          await refreshData();
+        }
+      } finally {
+        if (active) {
+          setAuthHydrated(true);
+        }
       }
     })();
     return () => {
@@ -678,18 +864,22 @@ export default function App() {
     };
   }, [refreshData]);
 
-  // Mandatory account gate for /play/:id route
+  // Mandatory account gate for /play/:id route (waits for auth hydration to avoid flicker loops)
   useEffect(() => {
-    if (loc.route === 'play' && !loadingVault && !user) {
+    if (loc.route === 'play' && authHydrated && !loadingVault && !user) {
       navigate('/signup?gate=play', true);
     }
-  }, [loc.route, loadingVault, user, navigate]);
+  }, [loc.route, authHydrated, loadingVault, user, navigate]);
 
   // Resolve ROM for /play/:id or /game/:id (checks local IndexedDB first, then synced Cloud Vault)
   useEffect(() => {
     if ((loc.route !== 'play' && loc.route !== 'game') || !loc.paramId) {
       setActiveRom(null);
       setRomLookupDone(false);
+      return;
+    }
+    if (activeRomRef.current && activeRomRef.current.id === loc.paramId) {
+      setRomLookupDone(true);
       return;
     }
     let cancelled = false;
@@ -701,7 +891,10 @@ export default function App() {
         setRomLookupDone(true);
         return;
       }
-      const fromCloud = roms.find((r) => r.id === loc.paramId) ?? null;
+      const fromCloud =
+        roms.find(
+          (r) => r.id === loc.paramId || `rom-${r.romHash.slice(0, 12)}` === loc.paramId
+        ) ?? null;
       if (fromCloud) {
         setActiveRom(fromCloud);
         setRomLookupDone(true);
@@ -767,21 +960,36 @@ export default function App() {
       let lastSyncError: string | undefined;
       for (const file of list) {
         try {
-          lastImported = await importRomFile(file);
-          await upsertMyGameMetadata({
-            romHash: lastImported.romHash,
-            systemId: lastImported.systemId,
-            title: lastImported.title,
+          setImportNotice(`Reading "${file.name}"...`);
+          const imported = await importRomFile(file, (prog) => {
+            setImportNotice(`Scanning "${file.name}" (${prog.percent}%)...`);
           });
-          setImportNotice(`Syncing "${lastImported.title}" to your private alawiEMU Cloud Vault...`);
-          const syncRes = await syncRomToCloudVault(lastImported);
+          lastImported = imported;
+          setRoms((prev) => {
+            const exists = prev.some((r) => r.romHash.toLowerCase() === imported.romHash.toLowerCase());
+            return exists ? prev : [imported, ...prev];
+          });
+
+          void upsertMyGameMetadata({
+            romHash: imported.romHash,
+            systemId: imported.systemId,
+            title: imported.title,
+          }).catch(() => {});
+
+          setImportNotice(`Syncing "${imported.title}" to your private alawiEMU Cloud Vault...`);
+          const syncRes = await syncRomToCloudVault(imported, undefined, (prog) => {
+            setImportNotice(
+              `Uploading "${imported.title}": chunk ${prog.completedChunks}/${prog.totalChunks} (${prog.percent}%)...`
+            );
+          });
           lastSynced = syncRes.ok;
           lastSyncError = syncRes.error;
           if (syncRes.ok) {
-            lastImported = { ...lastImported, cloudSyncStatus: 'synced' };
+            lastImported = { ...imported, cloudSyncStatus: 'synced' };
           }
-        } catch {
-          setImportNotice(`Could not read "${file.name}".`);
+        } catch (err) {
+          const msg = err instanceof Error && err.message ? err.message : `Could not read "${file.name}".`;
+          setImportNotice(msg);
         }
       }
 
@@ -799,7 +1007,11 @@ export default function App() {
             : `${lastImported.title} added to your library!`
         );
         window.setTimeout(() => setImportNotice(null), 5500);
-        handleLaunchRom(lastImported);
+        if (list.length === 1) {
+          handleLaunchRom(lastImported);
+        }
+      } else {
+        window.setTimeout(() => setImportNotice(null), 5500);
       }
     },
     [user, navigate, refreshData, handleLaunchRom, triggerCompanionReaction]
@@ -814,7 +1026,11 @@ export default function App() {
       setSyncingRomId(rom.id);
       setImportNotice(`Uploading "${rom.title}" to your private Cloud Vault...`);
       try {
-        const res = await syncRomToCloudVault(rom);
+        const res = await syncRomToCloudVault(rom, undefined, (prog) => {
+          setImportNotice(
+            `Uploading "${rom.title}": chunk ${prog.completedChunks}/${prog.totalChunks} (${prog.percent}%)...`
+          );
+        });
         if (res.ok) {
           setImportNotice(`Synced "${rom.title}" to your private Cloud Vault.`);
           triggerCompanionReaction('excited', `${rom.title} is now synced across your devices!`);
@@ -883,8 +1099,15 @@ export default function App() {
   );
 
   const handleRemoveRom = useCallback(
-    async (rom: RomEntry) => {
-      await removeUserRom(rom.id, rom.romHash, { deleteFromCloud: true });
+    async (rom: RomEntry, deleteSaves = false) => {
+      const targetHash = rom.romHash.toLowerCase();
+      setRoms((prev) => prev.filter((r) => r.romHash.toLowerCase() !== targetHash));
+      setCloudRoms((prev) => prev.filter((r) => r.romHash.toLowerCase() !== targetHash));
+      setGameMetaList((prev) => prev.filter((m) => m.romHash.toLowerCase() !== targetHash));
+      if (deleteSaves) {
+        setSaves((prev) => prev.filter((s) => s.romHash.toLowerCase() !== targetHash));
+      }
+      await removeUserRom(rom.id, rom.romHash, { deleteFromCloud: true, deleteSaves });
       await refreshData();
     },
     [refreshData]
@@ -933,31 +1156,46 @@ export default function App() {
       const existing = gameMetaMap[key];
       const now = new Date().toISOString();
 
-      // 1. Write directly to cloud_rom_vault with strict RLS & non-empty verification
+      // 1. Write to Supabase rom_library AND Express API (service-role fallback guarantees persistence)
       const sbUser = await getCurrentSupabaseUser();
       let confirmedUpdatedAt = now;
+      let directOk = false;
+      let directError: string | undefined;
       if (sbUser) {
         const cloudRes = await upsertCloudRomMetadata(sbUser, {
           ...existing,
           ...patch,
           romHash: key,
         });
-        if (!cloudRes.ok) {
-          return {
-            ok: false,
-            error: cloudRes.error || 'Could not save game metadata to your cloud vault.',
-          };
+        if (cloudRes.ok) {
+          directOk = true;
+          confirmedUpdatedAt = cloudRes.updatedAt || now;
+        } else {
+          directError = cloudRes.error;
         }
-        confirmedUpdatedAt = cloudRes.updatedAt || now;
       }
 
-      // 2. Persist verified record into local IndexedDB cache + Express workspace
+      const wsRes = await upsertMyGameMetadata(patch).catch(() => ({
+        game: undefined,
+        newlyUnlocked: [],
+        error: 'Server update failed.',
+      }));
+      const serverOk = Boolean(wsRes.game);
+
+      if (sbUser && !directOk && !serverOk) {
+        return {
+          ok: false,
+          error: directError || wsRes.error || 'Could not save game customizations.',
+        };
+      }
+
       const mergedRecord: GameMetadataRecord = {
         romHash: key,
         systemId: patch.systemId,
         title: patch.title,
         customTitle: patch.customTitle ?? existing?.customTitle,
-        customArtworkUrl: patch.customArtworkUrl ?? existing?.customArtworkUrl,
+        customArtworkUrl:
+          'customArtworkUrl' in patch ? patch.customArtworkUrl : existing?.customArtworkUrl,
         status: patch.status ?? existing?.status ?? 'playing',
         favorite: patch.favorite ?? existing?.favorite ?? false,
         rating: patch.rating !== undefined ? patch.rating : existing?.rating ?? null,
@@ -979,6 +1217,33 @@ export default function App() {
         return [mergedRecord, ...filtered];
       });
 
+      if (sbUser && user) {
+        const displayTitle = mergedRecord.customTitle || mergedRecord.title;
+        if (mergedRecord.sharedPublicly && !existing?.sharedPublicly) {
+          void publishSupabaseActivityPost(sbUser, {
+            username: user.username,
+            displayName: user.displayName,
+            postType: 'shared_game',
+            title: `Shared ${displayTitle}`,
+            body: mergedRecord.review || `Added to public profile showcase.`,
+            romHash: key,
+            systemId: mergedRecord.systemId,
+            payload: { rating: mergedRecord.rating ?? 0 },
+          });
+        } else if (mergedRecord.status === 'completed' && existing?.status !== 'completed') {
+          void publishSupabaseActivityPost(sbUser, {
+            username: user.username,
+            displayName: user.displayName,
+            postType: 'shared_game',
+            title: `Completed ${displayTitle}`,
+            body: mergedRecord.rating ? `Rated ${mergedRecord.rating}/5.` : 'Finished main game.',
+            romHash: key,
+            systemId: mergedRecord.systemId,
+            payload: { completed: true, rating: mergedRecord.rating ?? 0 },
+          });
+        }
+      }
+
       if (patch.customArtworkUrl) {
         bumpV2Counters((prev) => ({
           ...prev,
@@ -986,7 +1251,6 @@ export default function App() {
         }));
       }
 
-      const wsRes = await upsertMyGameMetadata(patch).catch(() => ({ newlyUnlocked: [] }));
       if (wsRes.newlyUnlocked?.length) {
         announceUnlockedAchievements(wsRes.newlyUnlocked);
       }
@@ -1040,6 +1304,9 @@ export default function App() {
         void patchMyProfile({ performancePreset: preset }).then((res) => {
           if (res.user) setUser(res.user);
         });
+        void getCurrentSupabaseUser().then((sbUser) => {
+          if (sbUser) void saveSupabaseFullProfile(sbUser, { performancePreset: preset });
+        });
       }
     },
     [user]
@@ -1086,6 +1353,71 @@ export default function App() {
     []
   );
 
+  const handleEmulatorBack = useCallback(() => {
+    setPendingCheckpointB64(null);
+    navigate('/library');
+  }, [navigate]);
+
+  const handleEmulatorNavigate = useCallback(
+    (path: string) => {
+      setPendingCheckpointB64(null);
+      navigate(path);
+    },
+    [navigate]
+  );
+
+  const handleEmulatorSyncRom = useCallback(
+    (item: RomEntry) => {
+      void handleSyncRomToCloud(item);
+    },
+    [handleSyncRomToCloud]
+  );
+
+  const handleEmulatorDeleteRom = useCallback(
+    (item: RomEntry) => {
+      void handleRemoveRom(item);
+    },
+    [handleRemoveRom]
+  );
+
+  const handleEmulatorRomCached = useCallback(() => {
+    void refreshData();
+  }, [refreshData]);
+
+  const handleEmulatorSavesUpdated = useCallback(() => {
+    triggerCompanionReaction('excited', 'Save synced to your Cloud Save Vault!');
+    void refreshData();
+  }, [triggerCompanionReaction, refreshData]);
+
+  const handleEmulatorAchievementsUnlocked = useCallback(
+    (records?: UserAchievementRecord[]) => {
+      announceUnlockedAchievements(records);
+      void refreshData();
+    },
+    [announceUnlockedAchievements, refreshData]
+  );
+
+  const handleEmulatorGamepadDetected = useCallback(() => {
+    void patchMyProfile({ controllerConnected: true }).then((res) => {
+      if (res.newlyUnlocked?.length) {
+        announceUnlockedAchievements(res.newlyUnlocked);
+      }
+    });
+  }, [announceUnlockedAchievements]);
+
+  const handleEmulatorCheatsCountChange = useCallback(
+    (count: number) => {
+      if (count > 0) {
+        void patchMyProfile({ cheatsActiveCount: count }).then((res) => {
+          if (res.newlyUnlocked?.length) {
+            announceUnlockedAchievements(res.newlyUnlocked);
+          }
+        });
+      }
+    },
+    [announceUnlockedAchievements]
+  );
+
   const isPlayStage = loc.route === 'play' && Boolean(activeRom) && Boolean(user);
 
   return (
@@ -1109,7 +1441,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-16 right-4 z-50 px-4 py-2.5 rounded-lg bg-[#191B1F] border border-[#D4441F] text-xs font-medium text-[#F4F4F5]"
+          className="fixed top-16 right-4 z-50 px-4 py-2.5 rounded-lg bg-[#14161C] border border-[#F97316] text-xs font-medium text-[#F4F4F5]"
         >
           {importNotice}
         </div>
@@ -1129,18 +1461,32 @@ export default function App() {
         user={user}
         onNavigate={(path) => navigate(path)}
         onTriggerRomUpload={handleTriggerRomUpload}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        performancePreset={performancePreset}
         hideChrome={isPlayStage}
       >
+        <Suspense
+          fallback={
+            <div className="max-w-4xl mx-auto px-6 py-20 text-center text-xs text-neutral-500">
+              Loading module...
+            </div>
+          }
+        >
         {loc.route === 'home' && (
           <LandingView
             romsCount={roms.length}
             savesCount={saves.length}
             achievementsCount={combinedAchievements.length}
             totalAchievements={ACHIEVEMENT_DEFINITIONS.length}
+            recentRoms={roms.slice(0, 3)}
+            companionConfig={activeCompanionConfig}
             user={user}
+            performancePreset={performancePreset}
             onNavigate={(path) => navigate(path)}
+            onLaunchRom={handleLaunchRom}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
             onTriggerRomUpload={handleTriggerRomUpload}
             onDropFiles={(files) => handleImportFiles(files)}
           />
@@ -1164,7 +1510,7 @@ export default function App() {
             onAuthSuccess={(nextUser, newlyUnlockedIds) => {
               setUser(nextUser);
               announceUnlockedAchievements(undefined, newlyUnlockedIds);
-              if (loc.route === 'signup') {
+              if (loc.route === 'signup' && newlyUnlockedIds && newlyUnlockedIds.length > 0) {
                 setOnboardingOpen(true);
               }
               void refreshData();
@@ -1184,6 +1530,7 @@ export default function App() {
             collections={collections}
             isSignedIn={Boolean(user)}
             loading={loadingVault}
+            performancePreset={performancePreset}
             activeSystem={loc.systemFilter}
             searchQuery={loc.searchQuery}
             onChangeSystem={(sys) => handleLibraryFilterChange(sys, loc.searchQuery)}
@@ -1214,6 +1561,10 @@ export default function App() {
               onSaveMetadata={handleSaveGameMetadata}
               onToggleCollection={handleToggleCollectionGame}
               onLaunchRom={handleLaunchRom}
+              onDeleteRom={async (target, deleteSaves) => {
+                await handleRemoveRom(target, deleteSaves);
+                navigate('/library');
+              }}
               onBack={() => navigate('/library')}
             />
           ) : romLookupDone ? (
@@ -1222,7 +1573,7 @@ export default function App() {
               onNavigate={(path) => navigate(path)}
             />
           ) : (
-            <div className="max-w-3xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+            <div className="max-w-3xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
               Loading cartridge details...
             </div>
           ))}
@@ -1232,50 +1583,32 @@ export default function App() {
           (activeRom ? (
             <Suspense
               fallback={
-                <div className="min-h-screen bg-[#111214] text-neutral-400 flex items-center justify-center font-mono text-sm">
+                <div className="min-h-screen bg-[#101217] text-neutral-400 flex items-center justify-center text-sm">
                   Spinning up console runtime...
                 </div>
               }
             >
               <EmulatorStage
                 rom={activeRom}
+                roms={roms}
+                syncingRomId={syncingRomId}
                 performancePreset={performancePreset}
                 currentUser={user}
                 companionConfig={activeCompanionConfig}
                 initialPartyCode={loc.partyCode}
                 initialCheckpointBase64={pendingCheckpointB64}
                 onChangePreset={handleChangePreset}
-                onBack={() => {
-                  setPendingCheckpointB64(null);
-                  navigate('/library');
-                }}
-                onRomCached={() => {
-                  void refreshData();
-                }}
-                onSavesUpdated={() => {
-                  triggerCompanionReaction('excited', 'Save synced to your Cloud Save Vault!');
-                  void refreshData();
-                }}
-                onAchievementsUnlocked={(records) => {
-                  announceUnlockedAchievements(records);
-                  void refreshData();
-                }}
-                onGamepadDetected={() => {
-                  void patchMyProfile({ controllerConnected: true }).then((res) => {
-                    if (res.newlyUnlocked?.length) {
-                      announceUnlockedAchievements(res.newlyUnlocked);
-                    }
-                  });
-                }}
-                onCheatsCountChange={(count) => {
-                  if (count > 0) {
-                    void patchMyProfile({ cheatsActiveCount: count }).then((res) => {
-                      if (res.newlyUnlocked?.length) {
-                        announceUnlockedAchievements(res.newlyUnlocked);
-                      }
-                    });
-                  }
-                }}
+                onBack={handleEmulatorBack}
+                onNavigate={handleEmulatorNavigate}
+                onTriggerRomUpload={handleTriggerRomUpload}
+                onLaunchRom={handleLaunchRom}
+                onSyncRomToCloud={handleEmulatorSyncRom}
+                onDeleteRom={handleEmulatorDeleteRom}
+                onRomCached={handleEmulatorRomCached}
+                onSavesUpdated={handleEmulatorSavesUpdated}
+                onAchievementsUnlocked={handleEmulatorAchievementsUnlocked}
+                onGamepadDetected={handleEmulatorGamepadDetected}
+                onCheatsCountChange={handleEmulatorCheatsCountChange}
                 onRamScanPerformed={() =>
                   bumpV2Counters((prev) => ({ ...prev, ramScansCount: prev.ramScansCount + 1 }))
                 }
@@ -1311,7 +1644,7 @@ export default function App() {
               onNavigate={(path) => navigate(path)}
             />
           ) : (
-            <div className="max-w-3xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+            <div className="max-w-3xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
               Loading cartridge slot...
             </div>
           ))}
@@ -1324,6 +1657,7 @@ export default function App() {
             saves={saves}
             backups={saveBackups}
             loading={loadingVault}
+            performancePreset={performancePreset}
             onRefreshSaves={refreshData}
             onSignOut={handleSignOut}
             onNavigate={(path) => navigate(path)}
@@ -1343,7 +1677,7 @@ export default function App() {
         {loc.route === 'companion' && (
           <Suspense
             fallback={
-              <div className="max-w-4xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+              <div className="max-w-4xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
                 Loading Companion Studio...
               </div>
             }
@@ -1362,7 +1696,7 @@ export default function App() {
         {loc.route === 'stats' && (
           <Suspense
             fallback={
-              <div className="max-w-4xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+              <div className="max-w-4xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
                 Loading gaming telemetry...
               </div>
             }
@@ -1385,7 +1719,7 @@ export default function App() {
         {(loc.route === 'community' || loc.route === 'explore') && (
           <Suspense
             fallback={
-              <div className="max-w-4xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+              <div className="max-w-4xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
                 Loading Community...
               </div>
             }
@@ -1407,7 +1741,7 @@ export default function App() {
         {loc.route === 'party' && (
           <Suspense
             fallback={
-              <div className="max-w-4xl mx-auto px-6 py-20 text-center font-mono text-sm text-neutral-400">
+              <div className="max-w-4xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
                 Connecting Party Room relay...
               </div>
             }
@@ -1468,7 +1802,13 @@ export default function App() {
               performancePreset={performancePreset}
               onChangePreset={handleChangePreset}
               onSaveProfile={async (patch) => {
-                const res = await patchMyProfile(patch);
+                const [res, sbUser] = await Promise.all([
+                  patchMyProfile(patch),
+                  getCurrentSupabaseUser(),
+                ]);
+                if (sbUser) {
+                  await saveSupabaseFullProfile(sbUser, patch);
+                }
                 if (res.user) setUser(res.user);
                 if (res.newlyUnlocked?.length) {
                   announceUnlockedAchievements(res.newlyUnlocked);
@@ -1479,6 +1819,14 @@ export default function App() {
               onSignOut={handleSignOut}
               onNavigate={(path) => navigate(path)}
               onReplayOnboarding={() => setOnboardingOpen(true)}
+              onExportData={exportMyAccountData}
+              onDeleteUserData={async (params) => {
+                const res = await requestDeleteMyData(params);
+                if (res.error) return { error: res.error };
+                await wipeAllLocalBrowserData();
+                await handleSignOut();
+                return {};
+              }}
             />
           ) : (
             <AuthView
@@ -1502,7 +1850,21 @@ export default function App() {
             onNavigate={(path) => navigate(path)}
           />
         )}
+        </Suspense>
       </AppShell>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        roms={roms}
+        user={user}
+        theme={theme}
+        performancePreset={performancePreset}
+        onNavigate={(path) => navigate(path)}
+        onLaunchRom={handleLaunchRom}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onChangePreset={handleChangePreset}
+      />
 
       <OnboardingModal
         open={onboardingOpen}

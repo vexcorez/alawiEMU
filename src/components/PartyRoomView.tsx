@@ -2,21 +2,29 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Gamepad2,
   MonitorPlay,
   Radio,
   Send,
   Shield,
   Sparkles,
+  Tv,
   Users,
   Zap,
 } from 'lucide-react';
 import type { RomEntry } from '../lib/localDb';
 import type { PartyRoomRecord, PlatformUser } from '../lib/platformTypes';
-import { createSupabasePartyRoom, getCurrentSupabaseUser, getSupabasePartyRoom } from '../lib/supabase';
+import {
+  createSupabasePartyRoom,
+  getCurrentSupabaseUser,
+  getSupabasePartyRoom,
+} from '../lib/supabase';
 import {
   generatePartyCode,
   PartyRealtimeSession,
+  type ControllerPortNumber,
   type CrowdModifierType,
   type PartyChatMessage,
   type PartyMemberPresence,
@@ -33,8 +41,8 @@ interface PartyRoomViewProps {
   onPartyActivity?: () => void;
 }
 
-// Keyboard to EmulatorJS Player 2 button index map (RetroPad standard indices)
-const P2_KEY_MAP: Record<string, { index: number; label: string }> = {
+// Keyboard to alawiEMU Player 2-4 button index map (RetroPad standard indices)
+const PORT_KEY_MAP: Record<string, { index: number; label: string }> = {
   ArrowUp: { index: 4, label: 'Up' },
   KeyW: { index: 4, label: 'Up' },
   ArrowDown: { index: 5, label: 'Down' },
@@ -49,6 +57,46 @@ const P2_KEY_MAP: Record<string, { index: number; label: string }> = {
   KeyE: { index: 11, label: 'R' },
   Enter: { index: 3, label: 'Start' },
   ShiftRight: { index: 2, label: 'Select' },
+};
+
+const StreamVideoTile: React.FC<{
+  streamerName: string;
+  stream: MediaStream;
+  onStopWatching: () => void;
+}> = ({ streamerName, stream, onStopWatching }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+    }
+  }, [stream]);
+
+  return (
+    <div className="rounded-xl border border-[var(--border-specular)] bg-[#08090B] overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-hairline)] bg-[#181A20]">
+        <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F5]">
+          <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+          <span>{streamerName}</span>
+        </div>
+        <button
+          type="button"
+          onClick={onStopWatching}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-hairline)] text-[11px] font-medium text-[#A1A1AA] hover:text-white hover:bg-[#22252E] cursor-pointer"
+        >
+          <EyeOff className="w-3 h-3" strokeWidth={1.5} />
+          <span>Stop Watching</span>
+        </button>
+      </div>
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        controls
+        className="w-full aspect-video object-contain bg-black"
+      />
+    </div>
+  );
 };
 
 export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
@@ -71,15 +119,15 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
   const [messages, setMessages] = useState<PartyChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [connState, setConnState] = useState<string>('idle');
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [p2InputEnabled, setP2InputEnabled] = useState(false);
+  const [watchedStreams, setWatchedStreams] = useState<Map<string, MediaStream>>(new Map());
+  const [assignedPort, setAssignedPort] = useState<ControllerPortNumber | null>(null);
+  const [targetHostId, setTargetHostId] = useState<string | null>(null);
   const [activeKeys, setActiveKeys] = useState<string[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const sessionRef = useRef<PartyRealtimeSession | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     if (roomCodeFromUrl) {
@@ -88,13 +136,6 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
     }
   }, [roomCodeFromUrl]);
 
-  useEffect(() => {
-    if (videoRef.current && remoteStream) {
-      videoRef.current.srcObject = remoteStream;
-    }
-  }, [remoteStream]);
-
-  // Connect to Realtime Presence & WebRTC Signaling channel whenever activeRoomCode changes
   useEffect(() => {
     if (!activeRoomCode || !currentUser) return;
     let cancelled = false;
@@ -111,6 +152,9 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
         displayName: currentUser.displayName,
         companion: currentUser.companion,
         role: 'spectator',
+        isStreaming: false,
+        controllerPort: null,
+        controllingHostId: null,
         nowPlayingTitle: currentUser.currentlyPlaying?.title,
         nowPlayingSystem: currentUser.currentlyPlaying?.systemId,
         joinedAt: new Date().toISOString(),
@@ -122,10 +166,10 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
         onChatMessage: (msg) => {
           if (!cancelled) setMessages((prev) => [...prev.slice(-60), msg]);
         },
-        onRemoteStream: (stream) => {
+        onRemoteStreamsChange: (streams) => {
           if (!cancelled) {
-            setRemoteStream(stream);
-            setStatusNotice('Live P2P Couch Co-Op video feed connected!');
+            setWatchedStreams(streams);
+            setStatusNotice('Live P2P stream feed updated.');
           }
         },
         onConnectionStateChange: (state) => {
@@ -133,7 +177,7 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
         },
         onCrowdModifier: (mod) => {
           if (!cancelled) {
-            setStatusNotice(`${mod.senderName} triggered "${mod.type}"!`);
+            setStatusNotice(`${mod.senderName} triggered "${mod.type}".`);
             window.setTimeout(() => setStatusNotice(null), 3200);
           }
         },
@@ -149,22 +193,24 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
 
     return () => {
       cancelled = true;
-      setRemoteStream(null);
+      setWatchedStreams(new Map());
+      setAssignedPort(null);
+      setTargetHostId(null);
       void session.destroy();
       if (sessionRef.current === session) sessionRef.current = null;
     };
   }, [activeRoomCode, currentUser]);
 
-  // Forward Player 2 keyboard inputs over WebRTC RTCDataChannel (zero Postgres writes)
+  // Forward assigned Port (P2-P4) keyboard inputs directly to the chosen host
   useEffect(() => {
-    if (!p2InputEnabled) return;
+    if (assignedPort === null || !targetHostId) return;
     const handleKey = (pressed: boolean) => (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      const mapped = P2_KEY_MAP[e.code];
+      const mapped = PORT_KEY_MAP[e.code];
       if (!mapped) return;
       e.preventDefault();
-      sessionRef.current?.sendPlayer2Input(mapped.index, pressed);
+      sessionRef.current?.sendPortInput(assignedPort, targetHostId, mapped.index, pressed);
       setActiveKeys((prev) => {
         if (pressed) return prev.includes(mapped.label) ? prev : [...prev, mapped.label];
         return prev.filter((k) => k !== mapped.label);
@@ -179,7 +225,7 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
-  }, [p2InputEnabled]);
+  }, [assignedPort, targetHostId]);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +261,22 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
     onNavigate(`/party/${clean}`);
   };
 
+  const handleJoinPort = async (port: ControllerPortNumber, hostId: string) => {
+    if (!sessionRef.current) return;
+    if (assignedPort === port && targetHostId === hostId) {
+      await sessionRef.current.leaveControllerPort();
+      setAssignedPort(null);
+      setTargetHostId(null);
+      setActiveKeys([]);
+      return;
+    }
+    await sessionRef.current.joinControllerPort(port, hostId);
+    setAssignedPort(port);
+    setTargetHostId(hostId);
+    setStatusNotice(`Assigned to Port ${port}. Use arrow keys + Z/X to control host.`);
+    window.setTimeout(() => setStatusNotice(null), 3200);
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim() || !sessionRef.current) return;
@@ -232,7 +294,7 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
       setStatusNotice(res.error);
       window.setTimeout(() => setStatusNotice(null), 2600);
     } else {
-      setStatusNotice(`Sent ${type} modifier to host screen!`);
+      setStatusNotice(`Sent ${type} modifier.`);
       window.setTimeout(() => setStatusNotice(null), 2600);
     }
   };
@@ -245,30 +307,58 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
     window.setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const hostMember = members.find((m) => m.role === 'host') || members[0] || null;
+  const streamers = members.filter((m) => m.isStreaming);
+  const defaultTargetHost =
+    streamers.find((m) => m.userId !== currentUser?.id) ??
+    members.find((m) => m.userId !== currentUser?.id) ??
+    null;
 
   if (!currentUser) {
     return (
-      <div className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
-        <Users className="w-10 h-10 text-[#D4441F] mx-auto" />
-        <h1 className="font-display text-2xl font-bold">Sign in to join Couch Co-Op Parties</h1>
-        <p className="text-sm text-neutral-500">
-          Party Rooms use real-time presence and direct WebRTC streaming for 2–4 player local multiplayer classics.
-        </p>
+      <div className="max-w-xl mx-auto px-4 py-16">
+        <div className="bento-tile p-8 text-center space-y-5">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#F97316]/30 bg-[#F97316]/10 text-[11px] font-semibold text-[#F97316]">
+            <span>Early Beta · WebRTC Couch Play</span>
+          </div>
+          <Users className="w-10 h-10 text-[#F97316] mx-auto" strokeWidth={1.5} />
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl font-bold">
+              Sign in to join Party Rooms
+            </h1>
+            <p className="text-sm text-neutral-600 dark:text-neutral-400">
+              Share your screen with friends, plug into Player 2 through 4, or track a Pokemon Soul Link run live.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <TactileButton
+              type="button"
+              onClick={() => onNavigate('/login')}
+              className="px-5 py-2.5 min-h-[42px] rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
+            >
+              Sign In
+            </TactileButton>
+            <button
+              type="button"
+              onClick={() => onNavigate('/signup')}
+              className="px-5 py-2.5 min-h-[42px] rounded-xl border border-neutral-300 dark:border-white/10 hover:border-[#F97316] text-xs font-semibold cursor-pointer"
+            >
+              Create Account
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-neutral-200 dark:border-[#24272E]">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8 text-[#F4F4F5]">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)]">
         <div>
-          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            WebRTC P2P Couch Co-Op · Watch Parties · Live Presence
+          <p className="text-xs text-[#A1A1AA]">
+            Early Beta · Watch Parties &amp; Shared Controllers
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">
-            {activeRoomCode ? `Party Room ${activeRoomCode}` : 'Couch Co-Op & Watch Parties'}
+            {activeRoomCode ? `Party Room ${activeRoomCode}` : 'Party Room'}
           </h1>
         </div>
         {activeRoomCode && (
@@ -276,9 +366,13 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
             <button
               type="button"
               onClick={handleCopyInvite}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-mono font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#F97316] text-xs font-semibold cursor-pointer tactile-press"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? (
+                <Check className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.5} />
+              ) : (
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+              )}
               <span>{copiedLink ? 'Invite Copied' : `/party/${activeRoomCode}`}</span>
             </button>
             <button
@@ -287,7 +381,7 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
                 setActiveRoomCode(null);
                 onNavigate('/party');
               }}
-              className="px-3.5 py-2 min-h-[40px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] text-xs font-medium cursor-pointer"
+              className="px-3.5 py-2 min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:bg-[#22252E] text-xs font-medium cursor-pointer tactile-press"
             >
               Leave Room
             </button>
@@ -295,23 +389,21 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
         )}
       </div>
 
-      {/* Lobby: Create or Join Room */}
       {!activeRoomCode ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
-            onSubmit={handleCreateRoom}
-            className="lg:col-span-7 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-5"
+            onSubmit={(e) => void handleCreateRoom(e)}
+            className="lg:col-span-7 bento-tile p-6 space-y-5 bg-[#14161C]"
           >
             <div className="flex items-center gap-2">
-              <Radio className="w-4 h-4 text-[#D4441F]" />
-              <h2 className="font-display text-lg font-bold">Host a Couch Co-Op Party</h2>
+              <Radio className="w-4 h-4 text-[#F97316]" strokeWidth={1.5} />
+              <h2 className="font-display text-lg font-bold">Create a Couch Co-Op Party</h2>
             </div>
-            <p className="text-xs text-neutral-500 leading-relaxed">
-              Built for native local-multiplayer classics (Smash 64, Mario Kart, Streets of Rage, Contra, Tekken 3).
-              Your EmulatorJS canvas and audio stream peer-to-peer over WebRTC while Player 2 sends controller inputs directly.
+            <p className="text-xs text-[#A1A1AA] leading-relaxed">
+              Multiple party members can broadcast their screens simultaneously. Watching is strictly opt-in, and any member can claim Controller Port 2, 3, or 4 independently.
             </p>
             <div>
-              <label htmlFor="party-title" className="block text-xs font-medium text-neutral-500 mb-1.5">
+              <label htmlFor="party-title" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
                 Party Room Title
               </label>
               <input
@@ -320,20 +412,20 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
                 value={roomTitleInput}
                 onChange={(e) => setRoomTitleInput(e.target.value)}
                 maxLength={80}
-                className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+                className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-sm text-[#F4F4F5]"
               />
             </div>
 
             {roms.length > 0 && (
               <div>
-                <label htmlFor="party-rom" className="block text-xs font-medium text-neutral-500 mb-1.5">
+                <label htmlFor="party-rom" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
                   Featured Cartridge (optional)
                 </label>
                 <select
                   id="party-rom"
                   value={selectedRomId}
                   onChange={(e) => setSelectedRomId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+                  className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-sm text-[#F4F4F5]"
                 >
                   {roms.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -344,39 +436,39 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
               </div>
             )}
 
-            <label className="flex items-center gap-2.5 text-xs cursor-pointer">
+            <label className="flex items-center gap-2.5 text-xs text-[#A1A1AA] cursor-pointer">
               <input
                 type="checkbox"
                 checked={allowCrowdModifiers}
                 onChange={(e) => setAllowCrowdModifiers(e.target.checked)}
-                className="accent-[#D4441F]"
+                className="accent-[#F97316]"
               />
-              <span>Allow Crowd Interference (rate-limited Screen Flip, DMG Filter &amp; Confetti)</span>
+              <span>Allow spectators to send rate-limited Crowd Modifiers</span>
             </label>
 
             <TactileButton
               type="submit"
-              className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold cursor-pointer"
+              className="w-full py-3 px-4 min-h-[46px] rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Users className="w-4 h-4" />
-              <span>Create 6-Char Invite Room</span>
+              <Zap className="w-4 h-4" strokeWidth={1.5} />
+              <span>Create Party Room</span>
             </TactileButton>
           </form>
 
           <form
             onSubmit={handleJoinRoom}
-            className="lg:col-span-5 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-4 flex flex-col justify-between"
+            className="lg:col-span-5 rounded-xl border border-[var(--border-hairline)] bg-[#181A20] p-6 space-y-5 flex flex-col justify-between"
           >
             <div className="space-y-4">
               <div className="flex items-center gap-2">
-                <Gamepad2 className="w-4 h-4 text-[#7C9A7A]" />
+                <Gamepad2 className="w-4 h-4 text-[#22C55E]" strokeWidth={1.5} />
                 <h2 className="font-display text-lg font-bold">Join by Invite Code</h2>
               </div>
-              <p className="text-xs text-neutral-500 leading-relaxed">
-                Enter a friend&apos;s 6-character code to spectate their live run, jump in as Player 2 over WebRTC, or trigger crowd modifiers.
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                Enter a 6-character code to join the lobby, choose which live stream to watch, or plug into Port 2-4.
               </p>
               <div>
-                <label htmlFor="join-code" className="block text-xs font-medium text-neutral-500 mb-1.5">
+                <label htmlFor="join-code" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
                   Room Code
                 </label>
                 <input
@@ -385,239 +477,296 @@ export const PartyRoomView: React.FC<PartyRoomViewProps> = ({
                   maxLength={8}
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                  placeholder="XK922A"
-                  className="w-full px-4 py-3 min-h-[46px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] font-mono text-lg tracking-widest uppercase text-center"
+                  placeholder="e.g. K7M9QP"
+                  className="w-full px-3.5 py-2.5 min-h-[46px] rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-lg tracking-widest uppercase text-[#F4F4F5]"
                 />
               </div>
-              {errorMsg && <p className="text-xs text-red-500">{errorMsg}</p>}
+              {errorMsg && <p className="text-xs text-[#EF4444]">{errorMsg}</p>}
             </div>
 
             <TactileButton
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-[#141518] dark:bg-[#24272E] hover:bg-[#D4441F] text-white text-sm font-semibold cursor-pointer"
+              className="w-full py-3 px-4 min-h-[46px] rounded-lg border border-[var(--border-specular)] bg-[#22252E] hover:bg-[#2A2E39] text-white text-sm font-semibold cursor-pointer"
             >
-              <MonitorPlay className="w-4 h-4" />
-              <span>Enter Party Room</span>
+              Join Party Room
             </TactileButton>
           </form>
         </div>
       ) : (
-        /* ACTIVE PARTY ROOM */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left 8 cols: Live WebRTC Stage + P2 Controller + Host Launcher */}
-          <div className="lg:col-span-8 space-y-5">
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-[#111214] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#24272E] flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-300">
-                <div className="flex items-center gap-2 font-mono">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      remoteStream ? 'bg-emerald-400' : connState === 'connected' ? 'bg-[#7C9A7A]' : 'bg-amber-400'
-                    }`}
-                  />
-                  <span>{roomRecord?.title || `Room ${activeRoomCode}`}</span>
-                  <span className="text-neutral-500">· {connState}</span>
+          {/* Left: Opt-In Multi-Stream Viewport & Port Controls */}
+          <div className="lg:col-span-8 space-y-4">
+            {watchedStreams.size > 0 ? (
+              <div
+                className={`grid gap-4 ${
+                  watchedStreams.size > 1 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {Array.from(watchedStreams.entries()).map(([streamerId, stream]) => {
+                  const m = members.find((mem) => mem.userId === streamerId);
+                  return (
+                    <StreamVideoTile
+                      key={streamerId}
+                      streamerName={m ? `${m.displayName} (@${m.username})` : 'Party Streamer'}
+                      stream={stream}
+                      onStopWatching={() => sessionRef.current?.stopWatchingStreamer(streamerId)}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[#08090B] p-8 text-center space-y-4">
+                <MonitorPlay className="w-10 h-10 text-[#71717A] mx-auto" strokeWidth={1.5} />
+                <div className="space-y-1">
+                  <div className="font-display text-lg font-bold text-[#F4F4F5]">
+                    {roomRecord?.title || `Party ${activeRoomCode}`}
+                  </div>
+                  <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
+                    {streamers.length > 0
+                      ? `${streamers.length} member${streamers.length === 1 ? '' : 's'} currently broadcasting. Pick a stream below to watch opt-in, or launch your own game to broadcast too.`
+                      : 'No active broadcasts yet. Launch a cartridge in this party to start streaming, or wait for a teammate.'}
+                  </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  {hostMember && hostMember.userId !== currentUser.id && (
+
+                {roms.length > 0 && (
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                    <select
+                      value={selectedRomId}
+                      onChange={(e) => setSelectedRomId(e.target.value)}
+                      className="px-3 py-2 rounded-lg bg-[#181A20] border border-[var(--border-hairline)] text-xs text-[#F4F4F5]"
+                    >
+                      {roms.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
-                      onClick={() => void sessionRef.current?.requestStreamFromHost(hostMember.userId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                      onClick={() => {
+                        const r = roms.find((item) => item.id === selectedRomId) || roms[0];
+                        if (r && activeRoomCode) onLaunchRomInParty(r, activeRoomCode);
+                      }}
+                      className="px-4 py-2 min-h-[38px] rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-xs font-semibold cursor-pointer tactile-press"
                     >
-                      <MonitorPlay className="w-3.5 h-3.5" />
-                      <span>Connect to Host Stream</span>
+                      Launch &amp; Broadcast Screen
                     </button>
-                  )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Independent Controller Port Assignment & Stream Roster */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[#181A20] divide-y divide-[var(--border-hairline)]">
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Gamepad2 className="w-4 h-4 text-[#F97316]" strokeWidth={1.5} />
+                  <span>Controller Ports (P1-P4)</span>
+                </div>
+                <span className="text-[11px] text-[#A1A1AA] tabular-nums">
+                  Link: {connState}
+                </span>
+              </div>
+
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {([2, 3, 4] as const).map((portNum) => {
+                    const isMine = assignedPort === portNum;
+                    const claimedBy = members.find(
+                      (m) => m.controllerPort === portNum && m.userId !== currentUser.id
+                    );
+                    const hostTarget = defaultTargetHost?.userId ?? null;
+                    return (
+                      <button
+                        key={portNum}
+                        type="button"
+                        disabled={!hostTarget}
+                        onClick={() => {
+                          if (hostTarget) void handleJoinPort(portNum, hostTarget);
+                        }}
+                        className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 tactile-press ${
+                          isMine
+                            ? 'bg-[#F97316] text-[#08090B]'
+                            : 'border border-[var(--border-hairline)] bg-[#101114] text-[#F4F4F5] hover:bg-[#22252E]'
+                        }`}
+                      >
+                        <span>{isMine ? `Leave Port ${portNum}` : `Join Port ${portNum}`}</span>
+                        {claimedBy && !isMine && (
+                          <span className="text-[10px] text-[#A1A1AA]">
+                            (@{claimedBy.username})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {assignedPort !== null && (
+                  <div className="text-[11px] text-[#22C55E]">
+                    {activeKeys.length > 0
+                      ? `P${assignedPort} Active: ${activeKeys.join(' + ')}`
+                      : `P${assignedPort} Ready: Arrows + Z/X`}
+                  </div>
+                )}
+              </div>
+
+              {/* Crowd Interference Row */}
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#A1A1AA]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#F97316]" strokeWidth={1.5} />
+                  <span>Crowd Modifiers (6s cooldown)</span>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setP2InputEnabled((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      p2InputEnabled
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
-                        : 'border-[#2B2F36] text-neutral-300 hover:border-[#D4441F]'
-                    }`}
+                    onClick={() => void handleTriggerModifier('flip-screen')}
+                    className="px-2.5 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[#101114] hover:border-[#F97316] text-xs cursor-pointer"
                   >
-                    <Gamepad2 className="w-3.5 h-3.5" />
-                    <span>{p2InputEnabled ? 'Player 2 Active' : 'Take Player 2 Pad'}</span>
+                    Flip Screen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerModifier('dmg-green')}
+                    className="px-2.5 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[#101114] hover:border-[#22C55E] text-xs cursor-pointer"
+                  >
+                    DMG Filter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerModifier('confetti')}
+                    className="px-2.5 py-1.5 rounded-md border border-[var(--border-hairline)] bg-[#101114] hover:border-[#F97316] text-xs cursor-pointer"
+                  >
+                    Confetti
                   </button>
                 </div>
-              </div>
-
-              <div className="aspect-video bg-[#0B0C0E] relative flex items-center justify-center">
-                {remoteStream ? (
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <div className="p-8 text-center max-w-md space-y-4">
-                    <MonitorPlay className="w-10 h-10 text-neutral-600 mx-auto" />
-                    <div className="font-display text-lg font-bold text-white">
-                      Waiting for Host Emulator Stream
-                    </div>
-                    <p className="text-xs text-neutral-400 leading-relaxed">
-                      Hosting this room? Launch any local-multiplayer cartridge below to stream your
-                      live 60fps canvas + audio directly into Party Room <span className="font-mono text-[#FF7A52]">{activeRoomCode}</span>.
-                    </p>
-                    {roms.length > 0 && (
-                      <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
-                        <select
-                          aria-label="Choose cartridge to stream"
-                          value={selectedRomId || roms[0]?.id}
-                          onChange={(e) => setSelectedRomId(e.target.value)}
-                          className="px-3 py-2 rounded-lg bg-[#191B1F] border border-[#2B2F36] text-xs text-white"
-                        >
-                          {roms.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.title} ({r.systemId.toUpperCase()})
-                            </option>
-                          ))}
-                        </select>
-                        <TactileButton
-                          type="button"
-                          onClick={() => {
-                            const target = roms.find((r) => r.id === (selectedRomId || roms[0]?.id));
-                            if (target) onLaunchRomInParty(target, activeRoomCode);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <Radio className="w-3.5 h-3.5" />
-                          <span>Host &amp; Stream Cartridge</span>
-                        </TactileButton>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {p2InputEnabled && (
-                  <div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-lg bg-black/75 border border-emerald-500/40 font-mono text-[11px] text-emerald-300">
-                    P2 Controls: Arrows/WASD · Z=B · X=A · Enter=Start
-                    {activeKeys.length > 0 ? ` · Pressing: ${activeKeys.join('+')}` : ''}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Crowd Modifiers Bar */}
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-sm font-display font-bold">
-                  <Zap className="w-4 h-4 text-[#D4441F]" />
-                  <span>Live Crowd Modifiers</span>
-                </div>
-                <p className="text-xs text-neutral-500">
-                  Rate-limited (6s) visual effects applied to the host&apos;s screen when Crowd Interference is enabled.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleTriggerModifier('flip-screen')}
-                  className="px-3 py-2 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
-                >
-                  Flip Screen 10s
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleTriggerModifier('dmg-green')}
-                  className="px-3 py-2 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-medium cursor-pointer"
-                >
-                  DMG Green Filter
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleTriggerModifier('confetti')}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-amber-500 text-xs font-medium cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Spawn Confetti</span>
-                </button>
               </div>
             </div>
 
             {statusNotice && (
-              <div role="status" className="px-4 py-2.5 rounded-lg bg-[#7C9A7A]/15 border border-[#7C9A7A]/40 text-xs font-medium text-[#7C9A7A]">
+              <div className="rounded-lg border border-[var(--border-specular)] bg-[#181A20] px-4 py-2 text-xs text-[#F4F4F5]">
                 {statusNotice}
               </div>
             )}
           </div>
 
-          {/* Right 4 cols: Live Presence Roster + Ephemeral Party Chat */}
-          <div className="lg:col-span-4 space-y-5">
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-4">
+          {/* Right: Flat Hairline Party Roster + Live Chat */}
+          <aside className="lg:col-span-4 rounded-xl border border-[var(--border-hairline)] bg-[#181A20] divide-y divide-[var(--border-hairline)]">
+            <div className="p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-base font-bold flex items-center gap-2">
-                  <Users className="w-4 h-4 text-[#7C9A7A]" />
-                  <span>In Room ({members.length})</span>
+                <h2 className="font-display text-sm font-bold flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#22C55E]" strokeWidth={1.5} />
+                  <span>Party Members ({members.length})</span>
                 </h2>
-                <span className="font-mono text-[11px] text-neutral-500 flex items-center gap-1">
-                  <Shield className="w-3 h-3" /> P2P
-                </span>
+                <span className="text-[10px] text-[#A1A1AA]">OPT-IN STREAMS</span>
               </div>
-              <ul className="space-y-2.5">
-                {members.map((m) => (
-                  <li
-                    key={m.userId}
-                    className="p-2.5 rounded-lg border border-neutral-200 dark:border-[#24272E] bg-neutral-50 dark:bg-[#141619] flex items-center gap-3"
-                  >
-                    <DinoSprite config={m.companion} mood={m.nowPlayingTitle ? 'playing' : 'idle'} size={36} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold truncate">
-                        <span>{m.displayName}</span>
-                        <span className="font-mono text-[10px] text-[#FF7A52] uppercase">
-                          {m.role}
-                        </span>
+
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {members.map((m) => {
+                  const isSelf = m.userId === currentUser.id;
+                  const isWatching = watchedStreams.has(m.userId);
+                  return (
+                    <div
+                      key={m.userId}
+                      className="py-2.5 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <DinoSprite config={m.companion} mood="excited" size={28} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                            <span>{m.displayName}</span>
+                            {m.isStreaming && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/15 text-[#22C55E] text-[9px] uppercase">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                                Live
+                              </span>
+                            )}
+                            {m.controllerPort && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F97316] text-[#08090B] text-[9px] font-bold">
+                                P{m.controllerPort}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#71717A] truncate">
+                            {m.streamTitle || m.nowPlayingTitle || `@${m.username}`}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-neutral-500 truncate">
-                        {m.nowPlayingTitle
-                          ? `Now Playing: ${m.nowPlayingTitle}`
-                          : `@${m.username} · Ready`}
-                      </div>
+
+                      {!isSelf && m.isStreaming && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isWatching) {
+                              sessionRef.current?.stopWatchingStreamer(m.userId);
+                            } else {
+                              void sessionRef.current?.watchStreamer(m.userId);
+                            }
+                          }}
+                          className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer tactile-press ${
+                            isWatching
+                              ? 'border border-[var(--border-hairline)] bg-[#22252E] text-white'
+                              : 'bg-[#22C55E] text-[#08090B]'
+                          }`}
+                        >
+                          {isWatching ? (
+                            <>
+                              <EyeOff className="w-3 h-3" strokeWidth={1.5} />
+                              <span>Stop Watching</span>
+                            </>
+                          ) : (
+                            <>
+                              <Tv className="w-3 h-3" strokeWidth={1.5} />
+                              <span>Watch Stream</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
-                  </li>
-                ))}
-              </ul>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 flex flex-col h-80">
-              <h2 className="font-display text-base font-bold mb-3">Party Chat</h2>
-              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 text-xs">
+            <div className="p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold">Party Chat</h2>
+                <Shield className="w-3.5 h-3.5 text-[#71717A]" strokeWidth={1.5} />
+              </div>
+
+              <div className="h-52 overflow-y-auto space-y-2 pr-1 text-xs">
                 {messages.length === 0 ? (
-                  <p className="text-neutral-500">
-                    Share code <span className="font-mono font-semibold">{activeRoomCode}</span> to invite friends.
+                  <p className="text-[#71717A]">
+                    No chat messages yet. Say hello to your party.
                   </p>
                 ) : (
                   messages.map((msg) => (
-                    <div key={msg.id} className="leading-relaxed">
-                      <span className="font-semibold text-[#D4441F] dark:text-[#FF7A52]">
-                        {msg.displayName}:
-                      </span>{' '}
-                      <span className="text-neutral-700 dark:text-neutral-300">{msg.body}</span>
+                    <div key={msg.id} className="leading-snug">
+                      <span className="font-semibold text-[#FB923C]">{msg.displayName}: </span>
+                      <span className="text-[#F4F4F5]">{msg.body}</span>
                     </div>
                   ))
                 )}
               </div>
-              <form onSubmit={handleSendChat} className="mt-3 pt-3 border-t border-neutral-200 dark:border-[#24272E] flex gap-2">
+
+              <form onSubmit={(e) => void handleSendChat(e)} className="flex items-center gap-2">
                 <input
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  maxLength={240}
-                  placeholder="Say something..."
-                  className="flex-1 px-3 py-2 rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-xs"
+                  maxLength={280}
+                  placeholder="Message party..."
+                  className="flex-1 px-3 py-2 min-h-[38px] rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-xs text-[#F4F4F5]"
                 />
                 <button
                   type="submit"
-                  aria-label="Send party chat message"
-                  className="px-3 py-2 rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white cursor-pointer"
+                  aria-label="Send message"
+                  className="min-w-[38px] min-h-[38px] rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] flex items-center justify-center cursor-pointer tactile-press"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4" strokeWidth={1.5} />
                 </button>
               </form>
             </div>
-          </div>
+          </aside>
         </div>
       )}
     </div>

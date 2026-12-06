@@ -1,20 +1,9 @@
 import React from 'react';
-import {
-  ArrowRight,
-  Cloud,
-  Cpu,
-  HardDrive,
-  Layers,
-  ShieldCheck,
-  Sliders,
-  Smartphone,
-} from 'lucide-react';
-import {
-  getPerformancePresetConfig,
-  type PerformancePreset,
-} from '../lib/emulatorLogic';
-import { SYSTEM_LIST } from '../lib/systems';
-import { RevealBlock, TactileButton } from './MotionPrimitives';
+import { ArrowRight, ArrowUpRight, HardDriveUpload, UserPlus } from 'lucide-react';
+import type { PerformancePreset } from '../lib/emulatorLogic';
+import { SYSTEM_LIST, VENDOR_ORDER } from '../lib/systems';
+import { TactileButton } from './MotionPrimitives';
+import { AnimatedContent } from './reactbits';
 
 interface HowItWorksViewProps {
   performancePreset: PerformancePreset;
@@ -29,257 +18,200 @@ export const HowItWorksView: React.FC<HowItWorksViewProps> = ({
   onNavigate,
   onTriggerRomUpload,
 }) => {
-  const activeConfig = getPerformancePresetConfig(performancePreset);
+  const lowEnd = performancePreset === 'low-end';
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-16 space-y-16">
-      {/* Page Header */}
-      <RevealBlock className="pb-8 border-b border-neutral-200 dark:border-[#24272E] flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-        <div className="space-y-3 max-w-2xl">
-          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            Platform Architecture · Hardware Profiles · Supported Systems
-          </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight">
-            How alawiEMU works
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14 space-y-10">
+      <AnimatedContent
+        trigger="mount"
+        distance={lowEnd ? 0 : 18}
+        duration={lowEnd ? 0.01 : 0.4}
+        animateOpacity={!lowEnd}
+      >
+        <header className="space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-100 dark:bg-white/[0.05] border border-neutral-200 dark:border-white/10 text-xs font-semibold text-[#F97316]">
+            <span>Early Beta Guide</span>
+          </div>
+          <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#141518] dark:text-[#F4F4F5]">
+            Play your classic games right in your browser.
           </h1>
-          <p className="text-sm sm:text-base text-neutral-600 dark:text-neutral-400 leading-relaxed">
-            Every cartridge executes locally inside your browser for instant responsiveness while your private ROM backups, named save states, backup history, playtime stats, and achievements sync through alawiEMU Cloud Sync.
+          <p className="text-base text-neutral-600 dark:text-neutral-400 max-w-2xl leading-relaxed">
+            No complicated setups, no sketchy downloads, and no technical hoops. Here is everything alawiEMU does for you in plain English.
+          </p>
+        </header>
+      </AnimatedContent>
+
+      {/* Plain-English 4 Steps */}
+      <section aria-label="Simple steps" className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        {[
+          {
+            num: '1',
+            title: 'Bring a game file you own',
+            text: 'Drag any retro game file onto the website or click Insert ROM. We automatically recognize what console it belongs to and set up the buttons for you.',
+          },
+          {
+            num: '2',
+            title: 'Your saves follow you everywhere',
+            text: 'Save inside your game or make instant Save States whenever you want. Your progress is saved to your personal account so you can switch between your computer and phone.',
+          },
+          {
+            num: '3',
+            title: 'Play together or link a Pokemon run',
+            text: 'Open a Party Room code so a friend can watch your screen or plug into Player 2. Playing Pokemon? Soul Link watches your team so linked partners stay synced.',
+          },
+          {
+            num: '4',
+            title: 'Tuned for fast and slow devices',
+            text: 'Whether you are on a gaming PC or an older phone or Chromebook, pick a speed mode below so your games run smoothly without crackling audio.',
+          },
+        ].map((step) => (
+          <div key={step.num} className="bento-tile p-6 space-y-2">
+            <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#F97316]/15 text-xs font-bold text-[#F97316]">
+              {step.num}
+            </span>
+            <h2 className="font-display text-lg font-bold text-[#141518] dark:text-[#F4F4F5]">
+              {step.title}
+            </h2>
+            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
+              {step.text}
+            </p>
+          </div>
+        ))}
+      </section>
+
+      {/* Simple Device Speed Picker */}
+      <section className="bento-tile p-6 sm:p-8 space-y-4">
+        <div className="space-y-1">
+          <h2 className="font-display text-xl font-bold text-[#141518] dark:text-[#F4F4F5]">
+            Pick how fast your device is
+          </h2>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">
+            You can change this anytime in Settings or while playing.
           </p>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {[
+            {
+              id: 'low-end' as PerformancePreset,
+              label: 'Low-End & Older Phones',
+              desc: 'Turns off extra visual effects so games stay fast and smooth.',
+            },
+            {
+              id: 'balanced' as PerformancePreset,
+              label: 'Balanced (Default)',
+              desc: 'Best mix of smooth speed, sharp pixels, and rewind support.',
+            },
+            {
+              id: 'crisp' as PerformancePreset,
+              label: 'Crisp & High Quality',
+              desc: 'Full resolution and visual polish for modern laptops and desktops.',
+            },
+          ].map((opt) => {
+            const active = performancePreset === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangePreset(opt.id)}
+                className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[#F97316] bg-[#F97316]/10'
+                    : 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#101217] hover:border-neutral-400 dark:hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display font-bold text-sm text-[#141518] dark:text-[#F4F4F5]">
+                    {opt.label}
+                  </span>
+                  {active && <span className="text-[11px] font-bold text-[#22C55E]">Active</span>}
+                </div>
+                <p className="mt-1.5 text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Complete 42-System Catalog grouped by Brand */}
+      <section className="bento-tile p-6 sm:p-8 space-y-5">
+        <div>
+          <h2 className="font-display text-xl font-bold text-[#141518] dark:text-[#F4F4F5]">
+            All {SYSTEM_LIST.length} Supported Consoles
+          </h2>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400 mt-1">
+            Most consoles work right away with zero extra files. Simply drop in your game file to start.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {VENDOR_ORDER.map((vendor) => {
+            const group = SYSTEM_LIST.filter((s) => s.vendor === vendor);
+            if (group.length === 0) return null;
+            return (
+              <div
+                key={vendor}
+                className="rounded-xl bg-neutral-50 dark:bg-[#101217] border border-neutral-200 dark:border-white/10 p-4 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display font-bold text-sm text-[#F97316]">{vendor}</h3>
+                  <span className="text-[11px] text-neutral-500">{group.length} systems</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {group.map((sys) => (
+                    <span
+                      key={sys.id}
+                      className="px-2 py-0.5 rounded bg-white dark:bg-[#181A20] border border-neutral-200 dark:border-white/10 text-xs text-neutral-700 dark:text-neutral-300"
+                    >
+                      {sys.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Early Beta & Technical Docs on GitHub */}
+      <section className="bento-tile p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="space-y-2 max-w-xl">
+          <h2 className="font-display text-lg font-bold text-[#141518] dark:text-[#F4F4F5]">
+            Curious about the code behind alawiEMUx?
+          </h2>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
+            alawiEMU is still in Early Beta, so you may spot bugs here and there. All the technical details on how the emulator works live in our open-source GitHub repository.
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <a
+            href="https://github.com/vexcorez/alawiEMUx"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl border border-neutral-300 dark:border-white/15 bg-white dark:bg-[#101217] hover:border-[#F97316] text-xs font-semibold"
+          >
+            <span>alawiEMUx on GitHub</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </a>
           <TactileButton
             type="button"
-            onClick={onTriggerRomUpload}
-            className="px-4 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold whitespace-nowrap cursor-pointer"
+            onClick={() => onNavigate('/signup')}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#F97316] text-[#08090B] text-xs font-bold cursor-pointer"
           >
-            Load a ROM
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Get Started</span>
           </TactileButton>
           <button
             type="button"
-            onClick={() => onNavigate('/signup')}
-            className="px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:bg-neutral-200/70 dark:hover:bg-[#191B1F] text-sm font-medium whitespace-nowrap cursor-pointer"
+            onClick={onTriggerRomUpload}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl border border-neutral-300 dark:border-white/15 hover:border-[#22C55E] text-xs font-semibold cursor-pointer"
           >
-            Create Account
+            <HardDriveUpload className="w-3.5 h-3.5 text-[#22C55E]" />
+            <span>Insert Game</span>
+            <ArrowRight className="w-3 h-3" />
           </button>
-        </div>
-      </RevealBlock>
-
-      {/* Section 01 & 02: Local ROM Sandboxing + alawiEMU Cloud Sync */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-        <div className="lg:col-span-6 space-y-4">
-          <div className="flex items-center gap-2.5 text-[#D4441F] dark:text-[#FF7A52]">
-            <HardDrive className="w-5 h-5" />
-            <h2 className="font-display text-2xl font-bold tracking-tight text-[#141518] dark:text-[#F4F4F5]">
-              01. Private Cloud ROM Vault &amp; Offline Cache
-            </h2>
-          </div>
-          <p className="text-sm sm:text-base text-neutral-600 dark:text-neutral-400 leading-relaxed">
-            When you import a cartridge backup, alawiEMU inspects its header locally, computes a deterministic SHA-256 fingerprint, caches it in your browser&apos;s IndexedDB for offline play, and uploads a private copy to your personal alawiEMU Cloud Vault. Sign in on any other device to download and play your synced cartridges automatically.
-          </p>
-          <dl className="pt-4 border-t border-neutral-200 dark:border-[#24272E] grid grid-cols-2 gap-4 text-xs">
-            <div>
-              <dt className="text-neutral-500">Storage Architecture</dt>
-              <dd className="mt-1 font-mono text-sm font-medium">IndexedDB + Private Cloud Vault</dd>
-            </div>
-            <div>
-              <dt className="text-neutral-500">Cartridge Identity</dt>
-              <dd className="mt-1 font-mono text-sm font-medium">Binary Header + SHA-256</dd>
-            </div>
-          </dl>
-        </div>
-
-        <div className="lg:col-span-6 space-y-4">
-          <div className="flex items-center gap-2.5 text-[#7C9A7A]">
-            <Cloud className="w-5 h-5" />
-            <h2 className="font-display text-2xl font-bold tracking-tight text-[#141518] dark:text-[#F4F4F5]">
-              02. alawiEMU Cloud Sync & Save Vault
-            </h2>
-          </div>
-          <p className="text-sm sm:text-base text-neutral-600 dark:text-neutral-400 leading-relaxed">
-            Every named save slot and SRAM write is committed locally first for zero-latency offline play, then synchronized to your private Cloud Save Vault by cartridge fingerprint. Before overwriting any slot, alawiEMU archives a version backup and detects cross-device conflicts without silent data loss.
-          </p>
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('/saves')}
-              className="inline-flex items-center gap-2 text-sm font-medium text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
-            >
-              <span>Open Cloud Save Vault</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 03: Interactive Low-End Hardware Optimizer */}
-      <section className="pt-12 border-t border-neutral-200 dark:border-[#24272E] grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-        <div className="lg:col-span-5 space-y-4">
-          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            03. Tuned so low-end hardware stays cool
-          </h2>
-          <p className="text-sm sm:text-base text-neutral-600 dark:text-neutral-400 leading-relaxed">
-            Instead of forcing heavy post-processing shaders until budget phones throttle, alawiEMU lets you lock native 1x resolution, automatic frameskip, and wider audio buffers. Your chosen profile syncs with your account across every console system.
-          </p>
-          <div className="pt-2 space-y-3 text-sm text-neutral-600 dark:text-neutral-400">
-            <div className="flex items-start gap-2.5">
-              <Smartphone className="w-4 h-4 text-[#7C9A7A] mt-0.5 shrink-0" />
-              <span>Dedicated mobile handheld layout with ergonomic thumb-zone controls and 44px+ hitboxes.</span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <Layers className="w-4 h-4 text-[#7C9A7A] mt-0.5 shrink-0" />
-              <span>Validated Action Replay, GameShark, CWCheat, and Game Genie cheat manager.</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-7 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-neutral-200 dark:border-[#24272E]">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Sliders className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
-              <span>Active Hardware Profile</span>
-            </div>
-            <div
-              role="group"
-              aria-label="Select hardware performance preset"
-              className="inline-flex rounded-lg bg-neutral-100 dark:bg-[#111214] p-1 border border-neutral-200 dark:border-[#2B2F36]"
-            >
-              {(['low-end', 'balanced', 'crisp'] as PerformancePreset[]).map((preset) => {
-                const label =
-                  preset === 'low-end'
-                    ? 'Low-End Safe'
-                    : preset === 'balanced'
-                    ? 'Balanced'
-                    : 'Crisp Native';
-                const active = performancePreset === preset;
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => onChangePreset(preset)}
-                    className={`px-3 py-1.5 min-h-[36px] rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-[#D4441F] text-white'
-                        : 'text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <p className="mt-4 text-sm text-neutral-600 dark:text-neutral-400">
-            {activeConfig.description}
-          </p>
-
-          <dl className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 pt-5 border-t border-neutral-200 dark:border-[#24272E]">
-            <div>
-              <dt className="text-xs text-neutral-500">Render Scale</dt>
-              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
-                {activeConfig.renderScale}x
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-neutral-500">Auto Frameskip</dt>
-              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
-                {activeConfig.frameSkip} frame
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-neutral-500">Audio Buffer</dt>
-              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
-                {activeConfig.audioLatencyMs} ms
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-neutral-500">Rewind Ring</dt>
-              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
-                {activeConfig.rewindEnabled ? `${activeConfig.rewindBufferSeconds}s` : 'Off'}
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </section>
-
-      {/* Section 04: Supported Systems Matrix */}
-      <section id="systems" className="pt-12 border-t border-neutral-200 dark:border-[#24272E]">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-              04. Supported Systems & Low-End Readiness
-            </h2>
-            <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400 max-w-2xl">
-              Honest browser performance expectations per console architecture. Heavy systems default to 1x framebuffer scaling so older devices stay responsive.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-neutral-500">
-            <Cpu className="w-4 h-4 text-[#7C9A7A]" />
-            <span>In-Browser Runtime + Hardware Scaling</span>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F]">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-neutral-200 dark:border-[#2B2F36] text-xs text-neutral-500 dark:text-neutral-400">
-                <th scope="col" className="py-3.5 px-4 font-medium">Console</th>
-                <th scope="col" className="py-3.5 px-4 font-medium">Formats</th>
-                <th scope="col" className="py-3.5 px-4 font-medium">Native Res</th>
-                <th scope="col" className="py-3.5 px-4 font-medium">Low-End Load</th>
-                <th scope="col" className="py-3.5 px-4 font-medium">Engineering Notes</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-200 dark:divide-[#24272E]">
-              {SYSTEM_LIST.map((sys) => {
-                const tierLabel =
-                  sys.performanceTier === 'ultra-light'
-                    ? 'Ultra-Light'
-                    : sys.performanceTier === 'balanced'
-                    ? 'Balanced'
-                    : sys.performanceTier === 'demanding'
-                    ? 'Frameskip Auto'
-                    : 'Vault & Advisory';
-                const tierColor =
-                  sys.performanceTier === 'ultra-light'
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : sys.performanceTier === 'balanced'
-                    ? 'text-sky-600 dark:text-sky-400'
-                    : sys.performanceTier === 'demanding'
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-neutral-500 dark:text-neutral-400';
-
-                return (
-                  <tr
-                    key={sys.id}
-                    className="hover:bg-neutral-50 dark:hover:bg-[#1E2127] transition-colors"
-                  >
-                    <td className="py-3.5 px-4 font-medium whitespace-nowrap">{sys.name}</td>
-                    <td className="py-3.5 px-4 font-mono text-xs text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
-                      {sys.extensions.join(', ')}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-xs tabular-nums text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
-                      {sys.nativeWidth}×{sys.nativeHeight}
-                    </td>
-                    <td className={`py-3.5 px-4 text-xs font-medium whitespace-nowrap ${tierColor}`}>
-                      {tierLabel}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-neutral-600 dark:text-neutral-400 min-w-[260px]">
-                      {sys.lowEndNote}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="mt-6 flex items-center gap-2.5 text-xs text-neutral-500 dark:text-neutral-400">
-          <ShieldCheck className="w-4 h-4 text-[#7C9A7A] shrink-0" />
-          <span>
-            Cloud-synced ROM backups are strictly private to your authenticated alawiEMU account, verified by SHA-256 fingerprint, and never exposed in public profiles or community game cards.
-          </span>
         </div>
       </section>
     </div>

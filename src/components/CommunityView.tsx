@@ -69,9 +69,8 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   onJumpInCheckpoint,
 }) => {
   const [tab, setTab] = useState<'feed' | 'explore' | 'playing'>(initialTab);
-  const [feedScope, setFeedScope] = useState<'global' | 'following'>(
-    currentUser ? 'following' : 'global'
-  );
+  const [feedScope, setFeedScope] = useState<'global' | 'following'>('global');
+  const [authorFilter, setAuthorFilter] = useState<'all' | 'others' | 'mine'>('all');
   const [feed, setFeed] = useState<SocialActivityItem[]>([]);
   const [explore, setExplore] = useState<ExplorePayload | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,9 +103,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           mergedMap.set(item.id, item);
         }
       }
-      const merged = Array.from(mergedMap.values()).sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
+      const merged = Array.from(mergedMap.values())
+        .filter((item) => item.activityType !== 'started_playing' && item.activityType !== 'imported_game')
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setFeed(merged);
       setExplore(exploreData);
     } finally {
@@ -228,20 +227,17 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8">
-      <RevealBlock className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-6 border-b border-neutral-200 dark:border-[#24272E]">
-        <div className="space-y-2">
-          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            alawiEMU Community · Real Players Only
-          </p>
+      <RevealBlock className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-6 border-b border-neutral-200 dark:border-white/10">
+        <div className="space-y-1.5">
           <h1 className="font-display text-3xl font-bold tracking-tight">
             {tab === 'explore'
-              ? 'Explore Community'
+              ? 'Explore Players'
               : tab === 'playing'
-              ? 'Currently Playing'
-              : 'Activity Feed'}
+              ? 'Now Playing'
+              : 'Community Feed'}
           </h1>
-          <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-2xl">
-            Follow retro players, launch Jump-In Save Checkpoints, trade Game Genie codes, or spin up a live P2P Couch Co-Op Party Room.
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">
+            Completed games, shared cards, rare trophies, checkpoints, and cheat codes from real players.
           </p>
         </div>
 
@@ -249,7 +245,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <TactileButton
             type="button"
             onClick={() => onNavigate('/party')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
           >
             <Radio className="w-3.5 h-3.5" />
             <span>Host / Join Party Room</span>
@@ -258,7 +254,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <div
             role="tablist"
             aria-label="Community sections"
-            className="inline-flex rounded-lg p-1 bg-neutral-200/70 dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36]"
+            className="inline-flex rounded-lg p-1 bg-neutral-200/70 dark:bg-[#14161C] border border-neutral-300 dark:border-white/10"
           >
             {(
               [
@@ -295,7 +291,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="font-mono underline cursor-pointer"
+            className="underline cursor-pointer"
           >
             Dismiss
           </button>
@@ -307,29 +303,54 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <section className="lg:col-span-8 space-y-5">
             {currentUser && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFeedScope('following')}
-                  className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium cursor-pointer ${
-                    feedScope === 'following'
-                      ? 'bg-[#141518] dark:bg-[#2B2F36] text-white'
-                      : 'text-neutral-500 hover:text-[#141518] dark:hover:text-white'
-                  }`}
-                >
-                  Following &amp; You
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFeedScope('global')}
-                  className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium cursor-pointer ${
-                    feedScope === 'global'
-                      ? 'bg-[#141518] dark:bg-[#2B2F36] text-white'
-                      : 'text-neutral-500 hover:text-[#141518] dark:hover:text-white'
-                  }`}
-                >
-                  Public Community
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFeedScope('global')}
+                    className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium cursor-pointer ${
+                      feedScope === 'global'
+                        ? 'bg-[#141518] dark:bg-[#2B2F36] text-white'
+                        : 'text-neutral-500 hover:text-[#141518] dark:hover:text-white'
+                    }`}
+                  >
+                    All Players
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFeedScope('following')}
+                    className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium cursor-pointer ${
+                      feedScope === 'following'
+                        ? 'bg-[#141518] dark:bg-[#2B2F36] text-white'
+                        : 'text-neutral-500 hover:text-[#141518] dark:hover:text-white'
+                    }`}
+                  >
+                    Following
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 rounded-lg bg-neutral-100 dark:bg-[#14161C] border border-neutral-200 dark:border-white/10 p-0.5 text-[11px]">
+                  {(
+                    [
+                      { id: 'all', label: 'Everyone' },
+                      { id: 'others', label: 'Other Players' },
+                      { id: 'mine', label: 'Only You' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setAuthorFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                        authorFilter === f.id
+                          ? 'bg-[#F97316] text-[#08090B]'
+                          : 'text-neutral-500 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -338,38 +359,52 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 {[1, 2, 3].map((i) => (
                   <div
                     key={i}
-                    className="h-28 rounded-xl bg-neutral-200 dark:bg-[#191B1F] border border-neutral-300 dark:border-[#24272E] animate-pulse"
+                    className="h-28 rounded-xl bg-neutral-200 dark:bg-[#14161C] border border-neutral-300 dark:border-white/10 animate-pulse"
                   />
                 ))}
               </div>
-            ) : feed.length === 0 ? (
-              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-8 space-y-3">
-                <h2 className="font-display text-xl font-bold">Your activity feed is quiet</h2>
-                <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-lg leading-relaxed">
-                  alawiEMU only shows real activity from actual players—never synthetic posts. Share a Jump-In Checkpoint from the player drawer, publish a Game Genie code, unlock an achievement, or follow players in Explore.
+            ) : feed.filter((item) => {
+                if (!currentUser || authorFilter === 'all') return true;
+                if (authorFilter === 'mine') return item.userId === currentUser.id;
+                return item.userId !== currentUser.id;
+              }).length === 0 ? (
+              <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-8 space-y-3">
+                <h2 className="font-display text-xl font-bold">Nothing here yet</h2>
+                <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-lg">
+                  Complete a game, share a card, or publish a checkpoint to see posts here.
                 </p>
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <TactileButton
                     type="button"
                     onClick={() => switchTab('explore')}
-                    className="px-4 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                    className="px-4 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
                   >
-                    Discover Players in Explore
+                    Browse Players
                   </TactileButton>
-                  {currentUser && feedScope === 'following' && (
-                    <button
-                      type="button"
-                      onClick={() => setFeedScope('global')}
-                      className="px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] text-xs font-medium cursor-pointer"
-                    >
-                      View Public Community
-                    </button>
-                  )}
                 </div>
               </div>
             ) : (
               <div className="space-y-4">
-                {feed.map((item) => {
+                {feed
+                  .filter((item) => {
+                    if (!currentUser || authorFilter === 'all') return true;
+                    if (authorFilter === 'mine') return item.userId === currentUser.id;
+                    return item.userId !== currentUser.id;
+                  })
+                  .map((item) => {
+                    const isOwnPost = Boolean(currentUser && item.userId === currentUser.id);
+                    const typeBadge =
+                      item.activityType === 'completed_game'
+                        ? 'Completed'
+                        : item.activityType === 'shared_game'
+                          ? 'Shared Game'
+                          : item.activityType === 'checkpoint'
+                            ? 'Checkpoint'
+                            : item.activityType === 'cheat_code'
+                              ? 'Cheat Code'
+                              : item.activityType === 'soul_link_recap'
+                                ? 'Soul Link'
+                                : 'Trophy';
                   const liked = currentUser ? item.likes.includes(currentUser.id) : false;
                   const commentsOpen = openCommentsId === item.id;
                   const payload = item.payload || {};
@@ -391,13 +426,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   return (
                     <article
                       key={item.id}
-                      className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-3.5"
+                      className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-3.5"
                     >
                       <div className="flex items-start gap-3.5">
                         <button
                           type="button"
                           onClick={() => onNavigate(`/u/${encodeURIComponent(item.username)}`)}
-                          className="shrink-0 rounded-lg border border-neutral-200 dark:border-[#2B2F36] overflow-hidden cursor-pointer"
+                          className="shrink-0 rounded-lg border border-neutral-200 dark:border-white/10 overflow-hidden cursor-pointer"
                         >
                           <DinoSprite config={item.companion} mood="idle" size={46} showBackground />
                         </button>
@@ -407,14 +442,23 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onNavigate(`/u/${encodeURIComponent(item.username)}`)}
-                              className="font-semibold text-[#141518] dark:text-[#F4F4F5] hover:text-[#D4441F] cursor-pointer"
+                              className="font-semibold text-[#141518] dark:text-[#F4F4F5] hover:text-[#F97316] cursor-pointer"
                             >
                               {item.displayName}
                             </button>
-                            <span className="font-mono text-neutral-500">@{item.username}</span>
+                            <span className="text-neutral-500">@{item.username}</span>
+                            {isOwnPost ? (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F97316]/15 text-[10px] font-bold text-[#F97316]">
+                                You
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-[#22C55E]/15 text-[10px] font-semibold text-[#22C55E]">
+                                {typeBadge}
+                              </span>
+                            )}
                             <span className="text-neutral-500" aria-hidden="true">·</span>
-                            <span className="font-mono text-neutral-500">
-                              {new Date(item.createdAt).toLocaleString()}
+                            <span className="text-neutral-500">
+                              {new Date(item.createdAt).toLocaleDateString()}
                             </span>
                           </div>
 
@@ -425,16 +469,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                             </p>
                           )}
                           {item.systemId && (
-                            <div className="mt-1 text-xs font-mono text-[#7C9A7A]">
+                            <div className="mt-1 text-xs text-[#22C55E]">
                               {CONSOLE_SYSTEMS[item.systemId]?.name}
                             </div>
                           )}
 
                           {/* Jump-In Save Checkpoint Card */}
                           {canJumpIn && checkpointB64 && (
-                            <div className="mt-3 rounded-lg border border-[#D4441F]/35 bg-neutral-50 dark:bg-[#111214] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="mt-3 rounded-lg border border-[#F97316]/35 bg-neutral-50 dark:bg-[#101217] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                               <div className="space-y-0.5">
-                                <div className="text-[11px] font-mono text-[#D4441F] dark:text-[#FF7A52] uppercase tracking-wider">
+                                <div className="text-[11px] text-[#F97316] dark:text-[#FB923C] uppercase tracking-wider">
                                   Jump-In Save Checkpoint
                                 </div>
                                 <div className="text-xs text-neutral-600 dark:text-neutral-300">
@@ -455,13 +499,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                       checkpointLabel: item.subtitle || item.title,
                                     })
                                   }
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold shrink-0 cursor-pointer"
                                 >
                                   <Play className="w-3.5 h-3.5" />
                                   <span>Boot Checkpoint</span>
                                 </TactileButton>
                               ) : (
-                                <span className="text-[11px] font-mono text-neutral-500 shrink-0">
+                                <span className="text-[11px] text-neutral-500 shrink-0">
                                   Hash: {item.romHash?.slice(0, 8)}
                                 </span>
                               )}
@@ -470,13 +514,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
                           {/* Shared Game Genie / RAM X-Ray Code Card */}
                           {item.activityType === 'cheat_code' && cheatCodeValue && (
-                            <div className="mt-3 rounded-lg border border-[#7C9A7A]/35 bg-neutral-50 dark:bg-[#111214] p-3 flex items-center justify-between gap-3">
+                            <div className="mt-3 rounded-lg border border-[#22C55E]/35 bg-neutral-50 dark:bg-[#101217] p-3 flex items-center justify-between gap-3">
                               <div className="min-w-0">
-                                <div className="text-[11px] font-mono text-[#7C9A7A] inline-flex items-center gap-1">
+                                <div className="text-[11px] text-[#22C55E] inline-flex items-center gap-1">
                                   <Code2 className="w-3.5 h-3.5" />
                                   <span>Published RAM / Game Genie Code</span>
                                 </div>
-                                <div className="mt-1 font-mono text-xs font-bold text-[#141518] dark:text-white break-all">
+                                <div className="mt-1 text-xs font-bold text-[#141518] dark:text-white break-all">
                                   {cheatCodeValue}
                                 </div>
                               </div>
@@ -487,11 +531,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                   setCopiedCodeId(item.id);
                                   window.setTimeout(() => setCopiedCodeId(null), 1600);
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-md border border-neutral-300 dark:border-[#2B2F36] text-xs font-mono shrink-0 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-md border border-neutral-300 dark:border-white/10 text-xs shrink-0 cursor-pointer"
                               >
                                 {copiedCodeId === item.id ? (
                                   <>
-                                    <Check className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
                                     <span>Copied</span>
                                   </>
                                 ) : (
@@ -506,7 +550,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
                           {/* Soul Link Run Recap Card */}
                           {item.activityType === 'soul_link_recap' && (
-                            <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-mono text-[#D4441F] dark:text-[#FF7A52]">
+                            <div className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#F97316] dark:text-[#FB923C]">
                               <Link2 className="w-3.5 h-3.5" />
                               <span>Pokémon Soul Link Chronicle</span>
                             </div>
@@ -514,18 +558,18 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-neutral-200 dark:border-[#24272E] flex items-center gap-4 text-xs">
+                      <div className="pt-3 border-t border-neutral-200 dark:border-white/10 flex items-center gap-4 text-xs">
                         <button
                           type="button"
                           onClick={() => handleLike(item)}
                           className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-md cursor-pointer ${
                             liked
-                              ? 'text-[#D4441F] dark:text-[#FF7A52] font-semibold'
+                              ? 'text-[#F97316] dark:text-[#FB923C] font-semibold'
                               : 'text-neutral-500 hover:text-[#141518] dark:hover:text-white'
                           }`}
                         >
                           <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-current' : ''}`} />
-                          <span className="font-mono tabular-nums">{item.likes.length}</span>
+                          <span className="tabular-nums">{item.likes.length}</span>
                         </button>
 
                         <button
@@ -534,16 +578,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-md text-neutral-500 hover:text-[#141518] dark:hover:text-white cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
-                          <span className="font-mono tabular-nums">{item.comments.length}</span>
+                          <span className="tabular-nums">{item.comments.length}</span>
                         </button>
                       </div>
 
                       {commentsOpen && (
-                        <div className="pt-3 border-t border-neutral-200 dark:border-[#24272E] space-y-3">
+                        <div className="pt-3 border-t border-neutral-200 dark:border-white/10 space-y-3">
                           {item.comments.map((c) => (
                             <div key={c.id} className="text-xs space-y-0.5">
                               <span className="font-semibold">{c.displayName}</span>{' '}
-                              <span className="font-mono text-neutral-500">@{c.username}</span>
+                              <span className="text-neutral-500">@{c.username}</span>
                               <p className="text-neutral-600 dark:text-neutral-300">{c.body}</p>
                             </div>
                           ))}
@@ -558,12 +602,12 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                 setCommentDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
                               }
                               placeholder="Write a quick comment..."
-                              className="flex-1 px-3 py-2 min-h-[38px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-xs"
+                              className="flex-1 px-3 py-2 min-h-[38px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-xs"
                             />
                             <button
                               type="submit"
                               aria-label="Send comment"
-                              className="px-3 py-2 min-h-[38px] rounded-lg bg-[#D4441F] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                              className="px-3 py-2 min-h-[38px] rounded-lg bg-[#F97316] text-[#08090B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Send className="w-3.5 h-3.5" />
                             </button>
@@ -579,16 +623,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
           {/* Sidebar: Live Currently Playing + Quick Explore */}
           <aside className="lg:col-span-4 space-y-6">
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-4">
+            <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-base font-bold flex items-center gap-2">
-                  <Gamepad2 className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+                  <Gamepad2 className="w-4 h-4 text-[#F97316] dark:text-[#FB923C]" />
                   <span>Playing Right Now</span>
                 </h2>
                 <button
                   type="button"
                   onClick={() => switchTab('playing')}
-                  className="text-xs text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
+                  className="text-xs text-[#F97316] dark:text-[#FB923C] hover:underline cursor-pointer"
                 >
                   All
                 </button>
@@ -621,9 +665,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-3">
+            <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-3">
               <h2 className="font-display text-base font-bold flex items-center gap-2">
-                <Trophy className="w-4 h-4 text-[#7C9A7A]" />
+                <Trophy className="w-4 h-4 text-[#22C55E]" />
                 <span>Achievement Hunters</span>
               </h2>
               {!explore || explore.achievementHunters.length === 0 ? (
@@ -637,11 +681,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate(`/u/${encodeURIComponent(p.username)}`)}
-                        className="font-medium hover:text-[#D4441F] truncate cursor-pointer"
+                        className="font-medium hover:text-[#F97316] truncate cursor-pointer"
                       >
-                        {p.displayName} <span className="font-mono text-neutral-500">@{p.username}</span>
+                        {p.displayName} <span className="text-neutral-500">@{p.username}</span>
                       </button>
-                      <span className="font-mono tabular-nums text-neutral-500 shrink-0">
+                      <span className="tabular-nums text-neutral-500 shrink-0">
                         {p.stats?.achievementsUnlocked ?? 0} unlocked
                       </span>
                     </li>
@@ -667,19 +711,19 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search players by @username or display name..."
-              className="w-full pl-10 pr-4 py-2.5 min-h-[44px] rounded-lg bg-white dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36] text-sm"
+              className="w-full pl-10 pr-4 py-2.5 min-h-[44px] rounded-lg bg-white dark:bg-[#14161C] border border-neutral-300 dark:border-white/10 text-sm"
             />
           </div>
 
           {/* Players Directory */}
           <section className="space-y-4">
             <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+              <Users className="w-4 h-4 text-[#F97316] dark:text-[#FB923C]" />
               <h2 className="font-display text-xl font-bold">Community Players</h2>
             </div>
 
             {!explore || explore.players.length === 0 ? (
-              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 text-sm text-neutral-500">
+              <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-6 text-sm text-neutral-500">
                 {searchQuery.trim()
                   ? `No public players matched "${searchQuery}".`
                   : 'No public player profiles yet. Create your account to become the first player in the alawiEMU directory.'}
@@ -691,13 +735,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   return (
                     <article
                       key={player.id}
-                      className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 flex flex-col justify-between gap-4"
+                      className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 flex flex-col justify-between gap-4"
                     >
                       <div className="flex items-start gap-3.5">
                         <button
                           type="button"
                           onClick={() => onNavigate(`/u/${encodeURIComponent(player.username)}`)}
-                          className="shrink-0 rounded-lg border border-neutral-200 dark:border-[#24272E] overflow-hidden cursor-pointer"
+                          className="shrink-0 rounded-lg border border-neutral-200 dark:border-white/10 overflow-hidden cursor-pointer"
                         >
                           <DinoSprite config={player.companion} mood="idle" size={52} showBackground />
                         </button>
@@ -705,11 +749,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigate(`/u/${encodeURIComponent(player.username)}`)}
-                            className="font-display text-base font-bold hover:text-[#D4441F] truncate block cursor-pointer"
+                            className="font-display text-base font-bold hover:text-[#F97316] truncate block cursor-pointer"
                           >
                             {player.displayName}
                           </button>
-                          <div className="font-mono text-xs text-neutral-500">@{player.username}</div>
+                          <div className="text-xs text-neutral-500">@{player.username}</div>
                           {player.bio && (
                             <p className="mt-1.5 text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2">
                               {player.bio}
@@ -718,8 +762,8 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-neutral-200 dark:border-[#24272E] flex items-center justify-between gap-3">
-                        <div className="text-xs font-mono text-neutral-500 tabular-nums">
+                      <div className="pt-3 border-t border-neutral-200 dark:border-white/10 flex items-center justify-between gap-3">
+                        <div className="text-xs text-neutral-500 tabular-nums">
                           {player.followersCount} follower{player.followersCount === 1 ? '' : 's'}
                           {player.stats ? ` · ${player.stats.achievementsUnlocked} trophies` : ''}
                         </div>
@@ -729,8 +773,8 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                             onClick={() => handleFollow(player.username)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium cursor-pointer ${
                               player.isFollowing
-                                ? 'border border-neutral-300 dark:border-[#2B2F36] text-neutral-600 dark:text-neutral-300'
-                                : 'bg-[#D4441F] hover:bg-[#BE3A18] text-white'
+                                ? 'border border-neutral-300 dark:border-white/10 text-neutral-600 dark:text-neutral-300'
+                                : 'bg-[#F97316] hover:bg-[#EA580C] text-[#08090B]'
                             }`}
                           >
                             {player.isFollowing ? (
@@ -755,13 +799,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           </section>
 
           {/* Shared Game Cards (Metadata Only, Zero ROM Sharing) */}
-          <section className="space-y-4 pt-6 border-t border-neutral-200 dark:border-[#24272E]">
+          <section className="space-y-4 pt-6 border-t border-neutral-200 dark:border-white/10">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Compass className="w-4 h-4 text-[#7C9A7A]" />
+                <Compass className="w-4 h-4 text-[#22C55E]" />
                 <h2 className="font-display text-xl font-bold">Community Shared Games &amp; Reviews</h2>
               </div>
-              <span className="text-xs font-mono text-neutral-500">Metadata &amp; Reviews Only</span>
+              <span className="text-xs text-neutral-500">Metadata &amp; Reviews Only</span>
             </div>
 
             {!explore || explore.sharedGames.length === 0 ? (
@@ -773,9 +817,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 {explore.sharedGames.map(({ ownerUsername, ownerDisplayName, game }) => (
                   <article
                     key={`${ownerUsername}-${game.romHash}`}
-                    className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-2.5"
+                    className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs font-mono text-neutral-500">
+                    <div className="flex items-center justify-between gap-2 text-xs text-neutral-500">
                       <span>
                         {CONSOLE_SYSTEMS[game.systemId]?.shortName} · {game.status} ·{' '}
                         {formatDurationCompact(game.playTimeSeconds)}
@@ -798,7 +842,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate(`/u/${encodeURIComponent(ownerUsername)}`)}
-                        className="font-medium text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
+                        className="font-medium text-[#F97316] dark:text-[#FB923C] hover:underline cursor-pointer"
                       >
                         {ownerDisplayName} (@{ownerUsername})
                       </button>
@@ -815,7 +859,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       {tab === 'playing' && (
         <section className="space-y-4">
           {!explore || explore.currentlyPlaying.length === 0 ? (
-            <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-8 space-y-3">
+            <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-8 space-y-3">
               <h2 className="font-display text-xl font-bold">Nobody is broadcasting a live session</h2>
               <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-lg">
                 Players who opt into live status in Privacy Settings appear here automatically whenever they launch a cartridge.
@@ -826,18 +870,18 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               {explore.currentlyPlaying.map((entry) => (
                 <article
                   key={entry.username}
-                  className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 flex items-start gap-4"
+                  className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 flex items-start gap-4"
                 >
                   <DinoSprite config={entry.companion} mood="playing" size={56} showBackground />
                   <div className="min-w-0 space-y-1">
-                    <div className="text-xs font-mono text-[#7C9A7A]">
+                    <div className="text-xs text-[#22C55E]">
                       {CONSOLE_SYSTEMS[entry.game.systemId]?.name}
                     </div>
                     <h3 className="font-display text-base font-bold truncate">{entry.game.title}</h3>
                     <button
                       type="button"
                       onClick={() => onNavigate(`/u/${encodeURIComponent(entry.username)}`)}
-                      className="text-xs text-neutral-500 hover:text-[#D4441F] cursor-pointer"
+                      className="text-xs text-neutral-500 hover:text-[#F97316] cursor-pointer"
                     >
                       {entry.displayName} (@{entry.username})
                     </button>

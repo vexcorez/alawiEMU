@@ -263,7 +263,7 @@ export const REX_LORE_ENTRIES: LoreArchiveEntry[] = [
     id: 'lore_01_boot',
     codeName: 'LOG-001 // PIN-OUT',
     title: 'First Wake in Sector 0x0100',
-    encryptedPreview: '4C 4F 47 2D 30 30 31 :: [LOCKED — BOOT ANY CARTRIDGE]',
+    encryptedPreview: '4C 4F 47 2D 30 30 31 :: [LOCKED: BOOT ANY CARTRIDGE]',
     decryptedBody:
       'Rex woke up inside the spare SRAM bank of an unlabelled 1994 dev cartridge. Ever since, he polishes brass pins and mirrors every battery byte before the coin cell can fade.',
     secretHint: 'Whisper in the header: Some players tap an ancient 10-key code on the main dashboard...',
@@ -285,7 +285,7 @@ export const REX_LORE_ENTRIES: LoreArchiveEntry[] = [
     title: 'Why the Link Cable Never Tangled',
     encryptedPreview: '4C 49 4E 4B 2D 50 32 50 :: [DECRYPTS AT 6 ACHIEVEMENTS]',
     decryptedBody:
-      'Before direct peer-to-peer relays, two trainers had to sit shoulder to shoulder on the living room carpet. Rex stitched that exact signal into pure WebRTC frames—no middleman, no lag.',
+      'Before direct peer-to-peer relays, two trainers had to sit shoulder to shoulder on the living room carpet. Rex stitched that exact signal into pure WebRTC frames with no middleman and no lag.',
     secretHint: 'Hint: Boot a session between midnight and 5:00 AM to see the phosphor glow differently.',
     requiredUnlockedCount: 6,
   },
@@ -305,8 +305,8 @@ export const REX_LORE_ENTRIES: LoreArchiveEntry[] = [
     title: 'Promise of the Final Save',
     encryptedPreview: '41 52 43 48 49 56 45 2D 58 :: [DECRYPTS AT 16 ACHIEVEMENTS]',
     decryptedBody:
-      'Hardware ages, capacitors dry, and plastic yellows—but a verified save state is a time capsule. As long as one cartridge spins up at 60fps, the Archive never goes dark.',
-    secretHint: 'Hint: Up, Up, Down, Down, Left, Right, Left, Right, B, A — anywhere outside an input box.',
+      'Hardware ages, capacitors dry, and plastic yellows, but a verified save state is a time capsule. As long as one cartridge spins up at 60fps, the Archive never goes dark.',
+    secretHint: 'Hint: Up, Up, Down, Down, Left, Right, Left, Right, B, A anywhere outside an input box.',
     requiredUnlockedCount: 16,
   },
 ];
@@ -332,7 +332,7 @@ export function getCompanionDialogue(mood: CompanionMood, context?: string, rexN
   if (context && context.trim().length > 0) return context;
   switch (mood) {
     case 'welcome':
-      return `${rexName} reporting in — cartridge pins clean! Ready to pick up where you left off?`;
+      return `${rexName} reporting in: cartridge pins clean! Ready to pick up where you left off?`;
     case 'excited':
       return 'New cartridge detected! I verified the header and primed your cloud save slot.';
     case 'celebrating':

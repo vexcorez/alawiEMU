@@ -422,4 +422,47 @@ test('v2 achievement catalog has 55+ achievements and unlocks new social/power-t
   assert.equal(unlocked.has('homebrew_pioneer'), true);
 });
 
+test('mergeLocalAndCloudRoms normalizes lowercase hashes for canonical rom id lookup', () => {
+  const cloud: CloudRomRecord[] = [
+    {
+      id: '',
+      romHash: 'ABCDEF1234567890ABCDEF1234567890',
+      title: 'Test Cart',
+      filename: 'test.gba',
+      systemId: 'gba',
+      fileSizeBytes: 1024,
+      regionHint: 'USA',
+      uploadedAt: '2026-12-01T00:00:00Z',
+      deviceLabel: 'Browser',
+    },
+  ];
+  const merged = mergeLocalAndCloudRoms([], cloud);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'rom-abcdef123456');
+  assert.equal(merged[0].romHash, 'abcdef1234567890abcdef1234567890');
+});
+
+test('stripping undefined entries from profile patches preserves existing user defaults', () => {
+  const baseUser = {
+    username: 'ali',
+    displayName: 'Ali',
+    performancePreset: 'balanced' as const,
+    preferredShader: 'clean' as const,
+  };
+  const incomingPatch = {
+    username: undefined,
+    displayName: 'Ali Updated',
+    performancePreset: undefined,
+    preferredShader: undefined,
+  };
+  const cleanPatch = Object.fromEntries(
+    Object.entries(incomingPatch).filter(([, value]) => value !== undefined)
+  );
+  const merged = { ...baseUser, ...cleanPatch };
+  assert.equal(merged.username, 'ali');
+  assert.equal(merged.displayName, 'Ali Updated');
+  assert.equal(merged.performancePreset, 'balanced');
+  assert.equal(merged.preferredShader, 'clean');
+});
+
 

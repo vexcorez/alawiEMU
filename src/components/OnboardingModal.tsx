@@ -2,11 +2,15 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
-  Cpu,
+  FolderOpen,
   HardDriveUpload,
   Loader2,
   Play,
+  Save,
+  Settings,
   Sparkles,
+  Trophy,
+  Users,
   X,
 } from 'lucide-react';
 import { DEMO_CARTRIDGES, type DemoCartridgeDefinition } from '../lib/demoRoms';
@@ -16,6 +20,7 @@ import {
   type CompanionConfig,
   type CompanionVariantId,
 } from '../lib/platformTypes';
+import { ACCEPTED_ROM_EXTENSIONS } from '../lib/systems';
 import { DinoSprite } from './DinoSprite';
 import { TactileButton } from './MotionPrimitives';
 
@@ -25,11 +30,54 @@ const STARTER_COLORWAYS: Array<{
   swatch: string;
   sub: string;
 }> = [
-  { id: 'dmg-pea', label: 'DMG Pea-Soup', swatch: '#6B803A', sub: '1989 olive LCD' },
-  { id: 'atomic-purple', label: 'Atomic Purple', swatch: '#6D5B8E', sub: 'Translucent shell' },
-  { id: 'classic-charcoal', label: 'Classic Charcoal', swatch: '#4A4E57', sub: 'Studio graphite' },
-  { id: 'amber-crt', label: 'Amber CRT', swatch: '#C27A22', sub: 'Warm phosphor' },
+  { id: 'dmg-pea', label: 'Classic Olive', swatch: '#6B803A', sub: 'Retro handheld' },
+  { id: 'atomic-purple', label: 'Atomic Purple', swatch: '#6D5B8E', sub: 'Clear purple' },
+  { id: 'classic-charcoal', label: 'Charcoal', swatch: '#4A4E57', sub: 'Dark matte' },
+  { id: 'amber-crt', label: 'Warm Amber', swatch: '#C27A22', sub: 'Retro glow' },
 ];
+
+const TOUR_STOPS = [
+  {
+    id: 'library',
+    title: 'My Library',
+    Icon: FolderOpen,
+    summary: 'Your shelf of games.',
+    detail:
+      'Add game files, pick between Shelf or List view, add your own cover photos and notes, or delete games anytime.',
+  },
+  {
+    id: 'saves',
+    title: 'Save Vault',
+    Icon: Save,
+    summary: 'Every save stays safe in your cloud.',
+    detail:
+      'Both in-game saves and instant Save States sync to your account so you can continue on your phone or computer.',
+  },
+  {
+    id: 'party',
+    title: 'Party Room & Soul Link',
+    Icon: Users,
+    summary: 'Play together with friends.',
+    detail:
+      'Share a room code so friends can watch your screen, plug into Player 2, or track a live Pokemon Soul Link run.',
+  },
+  {
+    id: 'rex',
+    title: 'Rex & Trophies',
+    Icon: Trophy,
+    summary: 'Unlock hats and styles as you play.',
+    detail:
+      'Playing games and trying features unlocks trophies and new looks for your dino buddy.',
+  },
+  {
+    id: 'settings',
+    title: 'Settings & Privacy',
+    Icon: Settings,
+    summary: 'Speed controls & your data.',
+    detail:
+      'Switch speed modes for your device, test your controller, export your data, or request full deletion anytime.',
+  },
+] as const;
 
 interface OnboardingModalProps {
   open: boolean;
@@ -48,7 +96,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onImportedRom,
   onFinish,
 }) => {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [activeTourId, setActiveTourId] = useState<string>('library');
   const [rexName, setRexName] = useState(initialCompanion.name || 'Rex');
   const [selectedVariant, setSelectedVariant] = useState<CompanionVariantId>(
     STARTER_COLORWAYS.some((c) => c.id === initialCompanion.variant)
@@ -72,6 +121,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     variant: selectedVariant,
   };
 
+  const activeStop = TOUR_STOPS.find((t) => t.id === activeTourId) ?? TOUR_STOPS[0];
+
   const handleSaveRexAndNext = async () => {
     setSavingRex(true);
     setErrorMsg(null);
@@ -91,7 +142,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     try {
       await onBootDemoCartridge(demo);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not boot demo cartridge.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not boot starter game.');
     } finally {
       setBootingDemoId(null);
     }
@@ -107,7 +158,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setImportedEntries((prev) => [entry, ...prev]);
         await onImportedRom(entry);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : `Could not import ${file.name}`);
+        setErrorMsg(err instanceof Error ? err.message : `Could not add ${file.name}`);
       }
     }
     setImportProgress(null);
@@ -117,71 +168,65 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Cartridge Slot Boot Setup"
+      aria-label="Welcome to alawiEMU"
       className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] shadow-2xl overflow-hidden my-auto">
-        {/* Top Hardware Header */}
-        <div className="px-6 py-4 bg-[#141619] text-[#F4F4F5] border-b border-[#24272E] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <Cpu className="w-4 h-4 text-[#D4441F] shrink-0" />
-            <div className="min-w-0">
-              <div className="font-mono text-[11px] uppercase tracking-wider text-neutral-400">
-                Cartridge Slot Setup · Step {step} of 3
-              </div>
-              <h2 className="font-display text-base font-bold truncate">
-                {step === 1
-                  ? 'Hatch Your Cartridge Archivist'
-                  : step === 2
-                    ? 'Boot an Instant Homebrew Cartridge'
-                    : 'Drop Your Own Cartridge Backups'}
-              </h2>
+      <div className="w-full max-w-2xl rounded-xl border border-white/10 bg-[#14161C] text-[#F4F4F5] shadow-2xl overflow-hidden my-auto">
+        <div className="px-6 py-4 bg-[#101114] border-b border-white/10 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[11px] uppercase tracking-wider text-neutral-400">
+              Getting Started · Step {step} of 4
             </div>
+            <h2 className="font-display text-base font-bold truncate">
+              {step === 1
+                ? 'Meet Your Dino Companion'
+                : step === 2
+                  ? 'Quick Tour Around alawiEMU'
+                  : step === 3
+                    ? 'Try a Free Starter Game'
+                    : 'Add Your Own Games'}
+            </h2>
           </div>
           <button
             type="button"
             onClick={() => void onFinish()}
-            aria-label="Close setup"
+            aria-label="Close guide"
             className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-[#24272E] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Step Progress Bar */}
-        <div className="h-1 bg-neutral-200 dark:bg-[#24272E]">
+        <div className="h-1 bg-[#24272E]">
           <div
-            className="h-full bg-[#D4441F] transition-all duration-300"
-            style={{ width: `${(step / 3) * 100}%` }}
+            className="h-full bg-[#F97316] transition-all duration-300"
+            style={{ width: `${(step / 4) * 100}%` }}
           />
         </div>
 
         <div className="p-6 sm:p-8 space-y-6">
-          {/* STEP 1: HATCH REX */}
+          {/* STEP 1: MEET REX */}
           {step === 1 && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row items-center gap-6 p-5 rounded-xl bg-neutral-50 dark:bg-[#111214] border border-neutral-200 dark:border-[#24272E]">
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row items-center gap-6 p-5 rounded-xl bg-[#101217] border border-white/10">
                 <DinoSprite
                   config={previewConfig}
                   mood="welcome"
-                  size={104}
+                  size={96}
                   showBackground
-                  className="border border-neutral-300 dark:border-[#2B2F36] shrink-0"
+                  className="border border-white/10 shrink-0"
                 />
-                <div className="space-y-2 text-center sm:text-left">
-                  <div className="font-mono text-xs text-[#7C9A7A]">
-                    &gt; BOOT SECTOR 0x0100 :: ARCHIVIST ONLINE
-                  </div>
-                  <p className="text-sm text-neutral-700 dark:text-neutral-300 leading-relaxed">
-                    Meet your pixel cartridge keeper. He verifies ROM headers, protects your 6-second
-                    cloud SRAM saves, and unlocks encrypted Cartridge Archive logs as you play.
+                <div className="space-y-1.5 text-center sm:text-left">
+                  <div className="text-xs font-semibold text-[#22C55E]">Early Beta Ready</div>
+                  <p className="text-sm text-neutral-300 leading-relaxed">
+                    {rexName.trim() || 'Rex'} watches your saves and unlocks hats and colors as you play. Give them a name and pick a starter color.
                   </p>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <label htmlFor="onboarding-rex-name" className="block text-xs font-medium text-neutral-500">
-                  Name Your Archivist
+                <label htmlFor="onboarding-rex-name" className="block text-xs font-medium text-neutral-400">
+                  Companion Name
                 </label>
                 <input
                   id="onboarding-rex-name"
@@ -190,70 +235,117 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   value={rexName}
                   onChange={(e) => setRexName(e.target.value)}
                   placeholder="Rex"
-                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm font-medium focus:border-[#D4441F] focus:outline-none"
+                  className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-[#101217] border border-white/10 text-sm text-white focus:border-[#F97316] focus:outline-none"
                 />
               </div>
 
-              <div className="space-y-2.5">
-                <div className="text-xs font-medium text-neutral-500">Pick Starter Shell Colorway</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {STARTER_COLORWAYS.map((c) => {
-                    const active = selectedVariant === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setSelectedVariant(c.id)}
-                        className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'border-[#D4441F] bg-[#D4441F]/10'
-                            : 'border-neutral-200 dark:border-[#2B2F36] hover:border-neutral-400 dark:hover:border-[#3A404B]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span
-                            className="w-4 h-4 rounded-sm border border-black/20"
-                            style={{ backgroundColor: c.swatch }}
-                          />
-                          {active && <Check className="w-3.5 h-3.5 text-[#D4441F]" />}
-                        </div>
-                        <div className="mt-2 text-xs font-semibold">{c.label}</div>
-                        <div className="text-[11px] text-neutral-500">{c.sub}</div>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {STARTER_COLORWAYS.map((c) => {
+                  const active = selectedVariant === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedVariant(c.id)}
+                      className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                        active ? 'border-[#F97316] bg-[#F97316]/10' : 'border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="w-4 h-4 rounded-sm" style={{ backgroundColor: c.swatch }} />
+                        {active && <Check className="w-3.5 h-3.5 text-[#F97316]" />}
+                      </div>
+                      <div className="mt-2 text-xs font-semibold">{c.label}</div>
+                      <div className="text-[11px] text-neutral-400">{c.sub}</div>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
                   onClick={() => void onFinish()}
-                  className="text-xs text-neutral-500 hover:text-neutral-300 cursor-pointer"
+                  className="text-xs text-neutral-400 hover:text-white cursor-pointer"
                 >
-                  Skip for now
+                  Skip tour
                 </button>
                 <TactileButton
                   type="button"
                   disabled={savingRex}
                   onClick={handleSaveRexAndNext}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-sm font-semibold cursor-pointer"
                 >
                   {savingRex ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  <span>Hatch {rexName.trim() || 'Rex'} &amp; Continue</span>
+                  <span>Save &amp; Take Tour</span>
                   <ArrowRight className="w-4 h-4" />
                 </TactileButton>
               </div>
             </div>
           )}
 
-          {/* STEP 2: INSTANT PLAYABLE HOMEBREW DEMO CARTRIDGES */}
+          {/* STEP 2: GUIDED WEBSITE TOUR */}
           {step === 2 && (
             <div className="space-y-5">
-              <p className="text-sm text-neutral-600 dark:text-neutral-400">
-                No ROM files on hand? Boot a bundled open-source public-domain Game Boy homebrew
-                cartridge in one click to test the WebAssembly core, CRT shaders, rewind, and live
-                battery SRAM cloud sync in under 5 seconds.
+              <p className="text-sm text-neutral-300">
+                Click any section below to see where everything lives on the website:
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                {TOUR_STOPS.map((stop) => {
+                  const Icon = stop.Icon;
+                  const active = stop.id === activeStop.id;
+                  return (
+                    <button
+                      key={stop.id}
+                      type="button"
+                      onClick={() => setActiveTourId(stop.id)}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer flex flex-col gap-1.5 ${
+                        active
+                          ? 'border-[#F97316] bg-[#F97316]/12 text-white'
+                          : 'border-white/10 bg-[#101217] text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 ${active ? 'text-[#F97316]' : 'text-neutral-400'}`} />
+                      <span className="text-xs font-bold leading-snug">{stop.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="p-5 rounded-xl bg-[#101217] border border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-lg font-bold text-white">{activeStop.title}</h3>
+                  <span className="text-xs font-semibold text-[#22C55E]">{activeStop.summary}</span>
+                </div>
+                <p className="text-sm text-neutral-300 leading-relaxed">{activeStop.detail}</p>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="text-xs text-neutral-400 hover:text-white cursor-pointer"
+                >
+                  Back
+                </button>
+                <TactileButton
+                  type="button"
+                  onClick={() => setStep(3)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-sm font-semibold cursor-pointer"
+                >
+                  <span>Next: Starter Games</span>
+                  <ArrowRight className="w-4 h-4" />
+                </TactileButton>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 3: FREE STARTER DEMO GAMES */}
+          {step === 3 && (
+            <div className="space-y-5">
+              <p className="text-sm text-neutral-300">
+                No game files on hand? Try a free open-source starter game right now, or jump ahead to add your own.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -262,33 +354,27 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   return (
                     <div
                       key={demo.id}
-                      className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-neutral-50 dark:bg-[#111214] p-4 flex flex-col justify-between gap-4"
+                      className="rounded-xl border border-white/10 bg-[#101217] p-4 flex flex-col justify-between gap-4"
                     >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[11px] font-mono text-neutral-500">
-                          <span style={{ color: demo.accentHex }}>GB · HOMEBREW</span>
-                          <span>SHA {demo.romHash.slice(0, 8)}</span>
-                        </div>
-                        <h3 className="font-display text-base font-bold">{demo.title}</h3>
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                          {demo.subtitle}
-                        </p>
-                        <div className="text-[11px] font-mono text-neutral-500 pt-1">
-                          {demo.controlsHint}
-                        </div>
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-semibold" style={{ color: demo.accentHex }}>
+                          GAME BOY · FREE STARTER
+                        </span>
+                        <h3 className="font-display text-base font-bold text-white">{demo.title}</h3>
+                        <p className="text-xs text-neutral-400 leading-relaxed">{demo.subtitle}</p>
                       </div>
                       <TactileButton
                         type="button"
                         disabled={Boolean(bootingDemoId)}
                         onClick={() => void handleBootDemo(demo)}
-                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#08090B] text-xs font-bold cursor-pointer disabled:opacity-60"
                       >
                         {isBooting ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
                           <Play className="w-3.5 h-3.5 fill-current" />
                         )}
-                        <span>{isBooting ? 'Mounting Cartridge...' : 'Boot Demo Cartridge'}</span>
+                        <span>{isBooting ? 'Starting...' : 'Play Demo'}</span>
                       </TactileButton>
                     </div>
                   );
@@ -298,31 +384,31 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
-                  className="text-xs text-neutral-500 hover:text-neutral-300 cursor-pointer"
+                  onClick={() => setStep(2)}
+                  className="text-xs text-neutral-400 hover:text-white cursor-pointer"
                 >
-                  ← Back
+                  Back to Tour
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStep(3)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-semibold cursor-pointer"
+                  onClick={() => setStep(4)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-bold cursor-pointer"
                 >
-                  <span>Import My Own ROMs</span>
+                  <span>Next: Add My Games</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
           )}
 
-          {/* STEP 3: TACTILE DRAG-AND-DROP VAULT IMPORTER */}
-          {step === 3 && (
+          {/* STEP 4: ADD YOUR OWN GAMES */}
+          {step === 4 && (
             <div className="space-y-5">
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".gb,.gbc,.gba,.nds,.nes,.sfc,.smc,.z64,.n64,.v64,.md,.gen,.bin,.cue,.chd,.iso,.pbp,.cso"
+                accept={ACCEPTED_ROM_EXTENSIONS.join(',')}
                 className="hidden"
                 onChange={(e) => {
                   void handleFiles(e.target.files);
@@ -349,26 +435,26 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 }}
                 className={`rounded-xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer ${
                   dragging
-                    ? 'border-[#D4441F] bg-[#D4441F]/10'
-                    : 'border-neutral-300 dark:border-[#323741] bg-neutral-50 dark:bg-[#111214] hover:border-[#D4441F]'
+                    ? 'border-[#F97316] bg-[#F97316]/10'
+                    : 'border-[#323741] bg-[#101217] hover:border-[#F97316]'
                 }`}
               >
-                <HardDriveUpload className="w-8 h-8 text-[#D4441F] mx-auto" />
-                <div className="mt-3 font-display text-base font-bold">
-                  Drop cartridge files here or click to browse
+                <HardDriveUpload className="w-8 h-8 text-[#F97316] mx-auto" />
+                <div className="mt-3 font-display text-base font-bold text-white">
+                  Drop game files here or click to pick files
                 </div>
-                <p className="mt-1.5 font-mono text-[11px] text-neutral-500">
-                  .gb · .gbc · .gba · .nds · .nes · .sfc · .smc · .z64 · .n64 · .md · .bin/.cue · .chd · .iso · .pbp
+                <p className="mt-1.5 text-xs text-neutral-400">
+                  Works with 42 consoles across Nintendo, Sega, PlayStation, Atari, Arcade, and more.
                 </p>
                 {importProgress && (
                   <div className="mt-4 max-w-sm mx-auto space-y-1.5">
-                    <div className="flex justify-between font-mono text-[11px] text-[#7C9A7A]">
+                    <div className="flex justify-between text-[11px] text-[#22C55E]">
                       <span>{importProgress.stage}</span>
                       <span>{importProgress.percent}%</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-neutral-200 dark:bg-[#24272E] overflow-hidden">
+                    <div className="h-1.5 rounded-full bg-[#24272E] overflow-hidden">
                       <div
-                        className="h-full bg-[#7C9A7A] transition-all"
+                        className="h-full bg-[#22C55E] transition-all"
                         style={{ width: `${importProgress.percent}%` }}
                       />
                     </div>
@@ -378,18 +464,16 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
               {importedEntries.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-xs font-mono text-[#7C9A7A]">
-                    Verified &amp; Cached ({importedEntries.length})
-                  </div>
-                  <ul className="space-y-1.5 max-h-36 overflow-y-auto">
+                  <div className="text-xs text-[#22C55E]">Added ({importedEntries.length})</div>
+                  <ul className="space-y-1.5 max-h-32 overflow-y-auto">
                     {importedEntries.map((r) => (
                       <li
                         key={r.id}
-                        className="px-3 py-2 rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-200 dark:border-[#24272E] flex items-center justify-between text-xs"
+                        className="px-3 py-2 rounded-lg bg-[#101217] border border-white/10 flex items-center justify-between text-xs"
                       >
                         <span className="font-medium truncate">{r.title}</span>
-                        <span className="font-mono text-[11px] text-neutral-500 shrink-0 ml-2">
-                          {r.systemId.toUpperCase()} · SHA {r.romHash.slice(0, 10)}
+                        <span className="text-[11px] text-neutral-400 shrink-0 ml-2 uppercase">
+                          {r.systemId}
                         </span>
                       </li>
                     ))}
@@ -400,25 +484,25 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
-                  className="text-xs text-neutral-500 hover:text-neutral-300 cursor-pointer"
+                  onClick={() => setStep(3)}
+                  className="text-xs text-neutral-400 hover:text-white cursor-pointer"
                 >
-                  ← Back to Demos
+                  Back
                 </button>
                 <TactileButton
                   type="button"
                   onClick={() => void onFinish()}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-sm font-semibold cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Enter My Library</span>
+                  <span>Open My Library</span>
                 </TactileButton>
               </div>
             </div>
           )}
 
           {errorMsg && (
-            <p role="alert" className="text-xs font-medium text-red-500">
+            <p role="alert" className="text-xs font-medium text-red-400">
               {errorMsg}
             </p>
           )}

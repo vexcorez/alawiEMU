@@ -1,0 +1,22 @@
+{
+  "name": "@alawiemux/ui",
+  "version": "1.0.0",
+  "description": "Embeddable React player shell, console settings menu, and touch overlay",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@alawiemux/mobile-input": "workspace:*",
+    "@alawiemux/sdk": "workspace:*",
+    "@alawiemux/types": "workspace:*",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

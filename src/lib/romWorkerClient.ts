@@ -64,7 +64,8 @@ function getWorker(): Worker | null {
 
 function runWorkerJob<T>(
   message: Record<string, unknown>,
-  onProgress?: (event: RomProgressEvent) => void
+  onProgress?: (event: RomProgressEvent) => void,
+  timeoutMs = 10_000
 ): Promise<T> {
   const worker = getWorker();
   if (!worker) {
@@ -72,9 +73,26 @@ function runWorkerJob<T>(
   }
   const requestId = `job_${Date.now().toString(36)}_${++jobSeq}`;
   return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingJobs.delete(requestId);
+      try {
+        workerInstance?.terminate();
+      } catch {
+        // Ignore termination failures
+      }
+      workerInstance = null;
+      reject(new Error('Worker timed out'));
+    }, timeoutMs);
+
     pendingJobs.set(requestId, {
-      resolve: resolve as (v: unknown) => void,
-      reject,
+      resolve: (v) => {
+        window.clearTimeout(timer);
+        resolve(v as T);
+      },
+      reject: (reason) => {
+        window.clearTimeout(timer);
+        reject(reason);
+      },
       onProgress,
     });
     worker.postMessage({ ...message, requestId });

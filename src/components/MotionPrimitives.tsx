@@ -3,9 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 
 export const SPRING_TACTILE = {
   type: 'spring' as const,
-  stiffness: 480,
-  damping: 32,
-  mass: 0.7,
+  stiffness: 460,
+  damping: 28,
+  mass: 0.65,
 };
 
 export const EASE_SETTLE: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -22,8 +22,8 @@ export const TactileButton: React.FC<TactileButtonProps> = ({
 }) => {
   return (
     <motion.button
-      whileHover={disabled ? undefined : { y: -1 }}
-      whileTap={disabled ? undefined : { scale: 0.97, y: 0.5 }}
+      whileHover={disabled ? undefined : { y: -1.5, scale: 1.02 }}
+      whileTap={disabled ? undefined : { scale: 0.96, y: 0.5 }}
       transition={SPRING_TACTILE}
       disabled={disabled}
       className={className}
@@ -31,6 +31,37 @@ export const TactileButton: React.FC<TactileButtonProps> = ({
     >
       {children}
     </motion.button>
+  );
+};
+
+interface FlowPageTransitionProps {
+  routeKey: string;
+  lowEnd?: boolean;
+  children: React.ReactNode;
+}
+
+export const FlowPageTransition: React.FC<FlowPageTransitionProps> = ({
+  routeKey,
+  lowEnd = false,
+  children,
+}) => {
+  if (lowEnd) {
+    return <div className="w-full">{children}</div>;
+  }
+
+  return (
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={routeKey}
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -6 }}
+        transition={{ duration: 0.18, ease: EASE_SETTLE }}
+        className="w-full"
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
   );
 };
 
@@ -119,7 +150,7 @@ export const SlideDrawer: React.FC<SlideDrawerProps> = ({
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0.9 }}
             transition={SPRING_TACTILE}
-            className="relative z-10 w-full max-h-[84vh] md:max-h-full md:w-[420px] rounded-t-2xl md:rounded-none md:rounded-l-xl bg-[#191B1F] dark:bg-[#191B1F] text-[#F4F4F5] border-t md:border-t-0 md:border-l border-[#2B2F36] flex flex-col overflow-hidden"
+            className="relative z-10 w-full max-h-[84vh] md:max-h-full md:w-[420px] rounded-t-2xl md:rounded-none md:rounded-l-xl bg-[#14161C] dark:bg-[#14161C] text-[#F4F4F5] border-t md:border-t-0 md:border-l border-white/10 flex flex-col overflow-hidden"
           >
             <div className="md:hidden w-10 h-1 bg-[#3F444E] rounded-full mx-auto mt-3 mb-1 shrink-0" />
             {children}

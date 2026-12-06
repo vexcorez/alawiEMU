@@ -49,7 +49,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
     ctx.strokeRect(24, 24, W - 48, H - 48);
 
     // Top Vermilion Hardware Accent Bar
-    ctx.fillStyle = '#D4441F';
+    ctx.fillStyle = '#F97316';
     ctx.fillRect(24, 24, W - 48, 14);
 
     // Top Brand Stamp
@@ -57,7 +57,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
     ctx.font = 'bold 28px monospace';
     ctx.fillText('alawiEMU // TRAINER ARCHIVE CARD', 58, 86);
 
-    ctx.fillStyle = '#7C9A7A';
+    ctx.fillStyle = '#22C55E';
     ctx.font = 'bold 20px monospace';
     ctx.fillText(`@${profile.username.toUpperCase()}`, W - 360, 84);
 
@@ -113,10 +113,10 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
     const achCount = profile.stats?.achievementsUnlocked ?? profile.recentAchievements.length;
     const soulRecord = `${profile.soulLinkWins ?? 0}W - ${profile.soulLinkLosses ?? 0}L`;
     const statItems = [
-      { label: 'PLAYTIME', value: totalHours, accent: '#7C9A7A' },
+      { label: 'PLAYTIME', value: totalHours, accent: '#22C55E' },
       { label: 'CARTRIDGES', value: String(profile.stats?.gamesImported ?? 0), accent: '#F4F4F5' },
       { label: 'ACHIEVEMENTS', value: `${achCount}/${ACHIEVEMENT_DEFINITIONS.length}`, accent: '#E2B64F' },
-      { label: 'SOUL LINK', value: soulRecord, accent: '#FF7A52' },
+      { label: 'SOUL LINK', value: soulRecord, accent: '#FB923C' },
     ];
 
     statItems.forEach((item, i) => {
@@ -151,7 +151,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
     } else {
       topGames.forEach((g, idx) => {
         const y = 478 + idx * 38;
-        ctx.fillStyle = '#D4441F';
+        ctx.fillStyle = '#F97316';
         ctx.font = 'bold 16px monospace';
         ctx.fillText(`[${g.systemId.toUpperCase()}]`, 58, y);
         ctx.fillStyle = '#F4F4F5';
@@ -174,7 +174,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
         const y = 478 + idx * 38;
         ctx.fillStyle = '#E2B64F';
         ctx.font = 'bold 16px monospace';
-        ctx.fillText(`★ ${def.rarity.toUpperCase()}`, 640, y);
+        ctx.fillText(`[${def.rarity.toUpperCase()}]`, 640, y);
         ctx.fillStyle = '#F4F4F5';
         ctx.font = 'bold 19px system-ui, sans-serif';
         ctx.fillText(def.title.slice(0, 28), 790, y);
@@ -226,10 +226,10 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
       aria-label="Trainer & Player Card"
       className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-3xl rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-neutral-200 dark:border-[#24272E] flex items-center justify-between">
+      <div className="w-full max-w-3xl rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] shadow-2xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-neutral-200 dark:border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#D4441F]" />
+            <Sparkles className="w-4 h-4 text-[#F97316]" />
             <h2 className="font-display text-base font-bold">Shareable Trainer / Player Card (1200×630)</h2>
           </div>
           <button
@@ -243,7 +243,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="rounded-xl overflow-hidden border border-neutral-300 dark:border-[#2B2F36] bg-[#111214]">
+          <div className="rounded-xl overflow-hidden border border-neutral-300 dark:border-white/10 bg-[#101217]">
             <canvas ref={canvasRef} className="w-full h-auto block" />
           </div>
 
@@ -251,7 +251,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyPng()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#22C55E] text-xs font-semibold cursor-pointer"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
               <span>{copied ? 'Copied Image!' : 'Copy Card to Clipboard'}</span>
@@ -259,7 +259,7 @@ export const PlayerCardModal: React.FC<PlayerCardModalProps> = ({
             <TactileButton
               type="button"
               onClick={handleDownloadPng}
-              className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
             >
               <Download className="w-4 h-4" />
               <span>Download PNG Card</span>

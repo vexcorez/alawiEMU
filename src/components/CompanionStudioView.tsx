@@ -81,23 +81,13 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-10">
-      <RevealBlock className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-neutral-200 dark:border-[#24272E]">
+      <RevealBlock className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-neutral-200 dark:border-white/10">
         <div>
-          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            Companion Evolution · 4-Slot Pixel Wardrobe
-          </p>
-          <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">
-            {config.name || 'Rex'} &mdash; Companion Studio
+          <h1 className="font-display text-3xl font-bold tracking-tight">
+            {config.name || 'Rex'} · Studio
           </h1>
           <p className="mt-1.5 text-sm text-neutral-600 dark:text-neutral-400">
-            <span className="font-mono tabular-nums">
-              {unlockedCosmetics}/{totalCosmetics}
-            </span>{' '}
-            cosmetics &middot;{' '}
-            <span className="font-mono tabular-nums">
-              {unlockedLoreCount}/{REX_LORE_ENTRIES.length}
-            </span>{' '}
-            archive logs decrypted through your milestones.
+            {unlockedCosmetics}/{totalCosmetics} items unlocked
           </p>
         </div>
 
@@ -105,7 +95,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           <button
             type="button"
             onClick={() => onUpdateConfig({ enabled: !config.enabled, minimized: false })}
-            className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg border border-neutral-300 dark:border-white/10 bg-white dark:bg-[#14161C] hover:border-[#F97316] text-xs font-medium cursor-pointer"
           >
             {config.enabled ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             <span>{config.enabled ? 'Hide Corner Companion' : 'Show Corner Companion'}</span>
@@ -113,7 +103,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('/achievements')}
-            className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
             <span>View Achievements</span>
@@ -123,13 +113,13 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left 5 Cols: Live Pixel Stage & Name Tag */}
-        <section className="lg:col-span-5 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 space-y-5 lg:sticky lg:top-20">
-          <div className="flex items-center justify-between text-xs font-mono text-neutral-500">
+        <section className="lg:col-span-5 rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-6 space-y-5 lg:sticky lg:top-20">
+          <div className="flex items-center justify-between text-xs text-neutral-500">
             <span>Live Pixel Stage</span>
             <span>24×24 Crisp Sprite</span>
           </div>
 
-          <div className="flex items-center justify-center p-4 rounded-xl bg-[#111214] border border-[#24272E]">
+          <div className="flex items-center justify-center p-4 rounded-xl bg-[#101217] border border-white/10">
             <DinoSprite config={config} mood={previewMood} size={200} showBackground />
           </div>
 
@@ -137,7 +127,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
             &ldquo;{getCompanionDialogue(previewMood)}&rdquo;
           </p>
 
-          <form onSubmit={handleSaveName} className="pt-4 border-t border-neutral-200 dark:border-[#24272E] space-y-2">
+          <form onSubmit={handleSaveName} className="pt-4 border-t border-neutral-200 dark:border-white/10 space-y-2">
             <label htmlFor="rex-name-input" className="text-xs font-medium text-neutral-500 block">
               Archivist Callsign
             </label>
@@ -149,11 +139,11 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
                 placeholder="Rex"
-                className="flex-1 px-3 py-2 min-h-[38px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-xs font-mono"
+                className="flex-1 px-3 py-2 min-h-[38px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-xs"
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
               >
                 {nameSaved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{nameSaved ? 'Saved' : 'Rename'}</span>
@@ -161,7 +151,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
             </div>
           </form>
 
-          <div className="pt-4 border-t border-neutral-200 dark:border-[#24272E] space-y-2">
+          <div className="pt-4 border-t border-neutral-200 dark:border-white/10 space-y-2">
             <div className="text-xs font-medium text-neutral-500">Preview Mood Animation</div>
             <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
               {PREVIEW_MOODS.map((m) => (
@@ -171,8 +161,8 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                   onClick={() => setPreviewMood(m.id)}
                   className={`py-2 px-2 min-h-[36px] rounded-md text-xs font-medium transition-colors cursor-pointer ${
                     previewMood === m.id
-                      ? 'bg-[#D4441F] text-white'
-                      : 'bg-neutral-100 dark:bg-[#111214] text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
+                      ? 'bg-[#F97316] text-[#08090B]'
+                      : 'bg-neutral-100 dark:bg-[#101217] text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
                   }`}
                 >
                   {m.label}
@@ -188,7 +178,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold">Slot 1 · Hats &amp; Headgear</h2>
-              <span className="text-xs font-mono text-neutral-500">
+              <span className="text-xs text-neutral-500">
                 {COMPANION_HATS.filter((x) => isCosmeticUnlocked(x, unlockedSet)).length}/{COMPANION_HATS.length}
               </span>
             </div>
@@ -204,10 +194,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     onClick={() => onUpdateConfig({ hat: hat.id })}
                     className={`p-3.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-3 ${
                       equipped
-                        ? 'border-[#D4441F] bg-[#D4441F]/10 cursor-pointer'
+                        ? 'border-[#F97316] bg-[#F97316]/10 cursor-pointer'
                         : unlocked
-                        ? 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
-                        : 'border-neutral-200/70 dark:border-[#24272E] bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
+                        ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
+                        : 'border-neutral-200/70 dark:border-white/10 bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
                     }`}
                   >
                     <div className="space-y-1">
@@ -218,7 +208,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     </div>
                     <div className="shrink-0 mt-0.5">
                       {equipped ? (
-                        <Check className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+                        <Check className="w-4 h-4 text-[#F97316] dark:text-[#FB923C]" />
                       ) : !unlocked ? (
                         <Lock className="w-4 h-4 text-neutral-500" />
                       ) : null}
@@ -230,10 +220,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           </div>
 
           {/* Slot 2: Held Items */}
-          <div className="space-y-3 pt-6 border-t border-neutral-200 dark:border-[#24272E]">
+          <div className="space-y-3 pt-6 border-t border-neutral-200 dark:border-white/10">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold">Slot 2 · Held Gear &amp; Relics</h2>
-              <span className="text-xs font-mono text-neutral-500">
+              <span className="text-xs text-neutral-500">
                 {COMPANION_HELD_ITEMS.filter((x) => isCosmeticUnlocked(x, unlockedSet)).length}/
                 {COMPANION_HELD_ITEMS.length}
               </span>
@@ -250,10 +240,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     onClick={() => onUpdateConfig({ heldItem: item.id })}
                     className={`p-3.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-3 ${
                       equipped
-                        ? 'border-[#D4441F] bg-[#D4441F]/10 cursor-pointer'
+                        ? 'border-[#F97316] bg-[#F97316]/10 cursor-pointer'
                         : unlocked
-                        ? 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
-                        : 'border-neutral-200/70 dark:border-[#24272E] bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
+                        ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
+                        : 'border-neutral-200/70 dark:border-white/10 bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
                     }`}
                   >
                     <div className="space-y-1">
@@ -264,7 +254,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     </div>
                     <div className="shrink-0 mt-0.5">
                       {equipped ? (
-                        <Check className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+                        <Check className="w-4 h-4 text-[#F97316] dark:text-[#FB923C]" />
                       ) : !unlocked ? (
                         <Lock className="w-4 h-4 text-neutral-500" />
                       ) : null}
@@ -276,10 +266,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           </div>
 
           {/* Slot 3: Palettes */}
-          <div className="space-y-3 pt-6 border-t border-neutral-200 dark:border-[#24272E]">
+          <div className="space-y-3 pt-6 border-t border-neutral-200 dark:border-white/10">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-bold">Slot 3 · Shell &amp; Scale Palettes</h2>
-              <span className="text-xs font-mono text-neutral-500">
+              <span className="text-xs text-neutral-500">
                 {COMPANION_VARIANTS.filter((x) => isCosmeticUnlocked(x, unlockedSet)).length}/
                 {COMPANION_VARIANTS.length}
               </span>
@@ -296,10 +286,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     onClick={() => onUpdateConfig({ variant: variant.id })}
                     className={`p-3.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-3 ${
                       equipped
-                        ? 'border-[#D4441F] bg-[#D4441F]/10 cursor-pointer'
+                        ? 'border-[#F97316] bg-[#F97316]/10 cursor-pointer'
                         : unlocked
-                        ? 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
-                        : 'border-neutral-200/70 dark:border-[#24272E] bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
+                        ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] hover:border-neutral-400 dark:hover:border-[#3E4450] cursor-pointer'
+                        : 'border-neutral-200/70 dark:border-white/10 bg-neutral-100/60 dark:bg-[#141619] opacity-70 cursor-not-allowed'
                     }`}
                   >
                     <div className="space-y-1">
@@ -309,7 +299,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                       </p>
                     </div>
                     {equipped ? (
-                      <Check className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52] shrink-0" />
+                      <Check className="w-4 h-4 text-[#F97316] dark:text-[#FB923C] shrink-0" />
                     ) : !unlocked ? (
                       <Lock className="w-4 h-4 text-neutral-500 shrink-0" />
                     ) : null}
@@ -320,7 +310,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           </div>
 
           {/* Slot 4: Poses & Pixel Backdrops */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-6 border-t border-neutral-200 dark:border-[#24272E]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-6 border-t border-neutral-200 dark:border-white/10">
             <div className="space-y-3">
               <h2 className="font-display text-lg font-bold">Idle Pose</h2>
               <div className="space-y-2">
@@ -335,10 +325,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                       onClick={() => onUpdateConfig({ pose: pose.id })}
                       className={`w-full p-3 rounded-lg border text-left flex items-center justify-between gap-2 ${
                         equipped
-                          ? 'border-[#D4441F] bg-[#D4441F]/10 cursor-pointer'
+                          ? 'border-[#F97316] bg-[#F97316]/10 cursor-pointer'
                           : unlocked
-                          ? 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] cursor-pointer'
-                          : 'border-neutral-200/70 dark:border-[#24272E] opacity-65 cursor-not-allowed'
+                          ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] cursor-pointer'
+                          : 'border-neutral-200/70 dark:border-white/10 opacity-65 cursor-not-allowed'
                       }`}
                     >
                       <div>
@@ -348,7 +338,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                         </div>
                       </div>
                       {equipped ? (
-                        <Check className="w-3.5 h-3.5 text-[#D4441F] shrink-0" />
+                        <Check className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
                       ) : !unlocked ? (
                         <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
                       ) : null}
@@ -372,10 +362,10 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                       onClick={() => onUpdateConfig({ background: bg.id })}
                       className={`w-full p-3 rounded-lg border text-left flex items-center justify-between gap-2 ${
                         equipped
-                          ? 'border-[#D4441F] bg-[#D4441F]/10 cursor-pointer'
+                          ? 'border-[#F97316] bg-[#F97316]/10 cursor-pointer'
                           : unlocked
-                          ? 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] cursor-pointer'
-                          : 'border-neutral-200/70 dark:border-[#24272E] opacity-65 cursor-not-allowed'
+                          ? 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] cursor-pointer'
+                          : 'border-neutral-200/70 dark:border-white/10 opacity-65 cursor-not-allowed'
                       }`}
                     >
                       <div>
@@ -385,7 +375,7 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                         </div>
                       </div>
                       {equipped ? (
-                        <Check className="w-3.5 h-3.5 text-[#D4441F] shrink-0" />
+                        <Check className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
                       ) : !unlocked ? (
                         <Lock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
                       ) : null}
@@ -397,13 +387,13 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
           </div>
 
           {/* Encrypted Lore Archive: The Cartridge Archive */}
-          <div className="pt-6 border-t border-neutral-200 dark:border-[#24272E] space-y-4">
+          <div className="pt-6 border-t border-neutral-200 dark:border-white/10 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <BookOpen className="w-4 h-4 text-[#7C9A7A]" />
+                <BookOpen className="w-4 h-4 text-[#22C55E]" />
                 <h2 className="font-display text-lg font-bold">The Cartridge Archive · Lore Logs</h2>
               </div>
-              <span className="text-xs font-mono text-neutral-500">
+              <span className="text-xs text-neutral-500">
                 {unlockedLoreCount}/{REX_LORE_ENTRIES.length} Decrypted
               </span>
             </div>
@@ -418,20 +408,20 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                     key={entry.id}
                     className={`rounded-xl border p-4 space-y-2 ${
                       decrypted
-                        ? 'border-[#7C9A7A]/40 bg-[#111214] text-[#F4F4F5]'
-                        : 'border-neutral-200 dark:border-[#24272E] bg-neutral-100/70 dark:bg-[#141619] text-neutral-500'
+                        ? 'border-[#22C55E]/40 bg-[#101217] text-[#F4F4F5]'
+                        : 'border-neutral-200 dark:border-white/10 bg-neutral-100/70 dark:bg-[#141619] text-neutral-500'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                      <span className="inline-flex items-center gap-1.5 text-[#7C9A7A]">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 text-[#22C55E]">
                         <Terminal className="w-3.5 h-3.5" />
                         {entry.codeName}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         {decrypted ? (
                           <>
-                            <Unlock className="w-3 h-3 text-[#7C9A7A]" />
-                            <span className="text-[#7C9A7A]">DECRYPTED</span>
+                            <Unlock className="w-3 h-3 text-[#22C55E]" />
+                            <span className="text-[#22C55E]">DECRYPTED</span>
                           </>
                         ) : (
                           <>
@@ -448,12 +438,12 @@ export const CompanionStudioView: React.FC<CompanionStudioViewProps> = ({
                         <p className="text-xs text-neutral-300 leading-relaxed">
                           {entry.decryptedBody}
                         </p>
-                        <div className="pt-1 text-[11px] font-mono text-[#FF7A52]/90 border-t border-white/10">
+                        <div className="pt-1 text-[11px] text-[#FB923C]/90 border-t border-white/10">
                           {entry.secretHint}
                         </div>
                       </>
                     ) : (
-                      <p className="text-xs font-mono tracking-wider opacity-75">
+                      <p className="text-xs tracking-wider opacity-75">
                         {entry.encryptedPreview}
                       </p>
                     )}

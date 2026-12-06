@@ -1,0 +1,15 @@
+{
+  "name": "@alawiemux/plugin-soullink",
+  "version": "1.0.0",
+  "description": "Live party RAM watcher plugin for AlawiEMUx",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@alawiemux/types": "workspace:*"
+  }
+}

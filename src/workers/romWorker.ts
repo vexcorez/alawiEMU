@@ -1,3 +1,4 @@
+import { extractRomArchiveFromZip } from '../../vendor/alawiemux/packages/vfs/src/zip-rom-extractor';
 import { computeFastChecksum, detectRomSystem } from '../lib/emulatorLogic';
 import { cleanNoIntroTitle } from '../lib/romSanitizer';
 
@@ -75,9 +76,24 @@ self.onmessage = async (event: MessageEvent<RomWorkerRequest>) => {
         percent: 20,
       });
 
-      const headerLen = Math.min(msg.buffer.byteLength, 512);
-      const headerSlice = new Uint8Array(msg.buffer, 0, headerLen);
-      const detected = detectRomSystem(msg.filename, headerSlice);
+      let detectFilename = msg.filename;
+      const initialHeaderLen = Math.min(msg.buffer.byteLength, 0x9600);
+      let headerSlice: Uint8Array = new Uint8Array(msg.buffer, 0, initialHeaderLen);
+
+      if (msg.filename.toLowerCase().endsWith('.zip')) {
+        try {
+          const archive = await extractRomArchiveFromZip(new Uint8Array(msg.buffer));
+          if (archive !== null) {
+            detectFilename = archive.primary.fileName;
+            const extractedLen = Math.min(archive.primary.bytes.byteLength, 0x9600);
+            headerSlice = archive.primary.bytes.subarray(0, extractedLen);
+          }
+        } catch {
+          // Keep original filename & slice if ZIP inspection fails
+        }
+      }
+
+      const detected = detectRomSystem(detectFilename, headerSlice);
 
       self.postMessage({
         type: 'progress',

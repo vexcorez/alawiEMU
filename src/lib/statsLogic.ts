@@ -258,7 +258,7 @@ export function computeAnnualRecap(params: {
 
   let companionReaction = 'Ready to record your first retro sessions of the year!';
   if (totalHours >= 50) {
-    companionReaction = 'What a marathon year—your handheld barely cooled down!';
+    companionReaction = 'What a marathon year! Your handheld barely cooled down!';
   } else if (gamesCompleted >= 3) {
     companionReaction = 'Multiple credits rolled this year. Your trophy shelf looks sharp!';
   } else if (hasRecordedActivity) {

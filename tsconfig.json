@@ -8,18 +8,32 @@
     "lib": [
       "ES2022",
       "DOM",
-      "DOM.Iterable"
+      "DOM.Iterable",
+      "WebWorker"
     ],
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "isolatedModules": true,
     "moduleDetection": "force",
+    "resolveJsonModule": true,
     "allowJs": true,
     "jsx": "react-jsx",
     "paths": {
       "@/*": [
         "./*"
-      ]
+      ],
+      "@alawiemux/types": ["./vendor/alawiemux/packages/types/src/index.ts"],
+      "@alawiemux/vfs": ["./vendor/alawiemux/packages/vfs/src/index.ts"],
+      "@alawiemux/renderer": ["./vendor/alawiemux/packages/renderer/src/index.ts"],
+      "@alawiemux/audio": ["./vendor/alawiemux/packages/audio/src/index.ts"],
+      "@alawiemux/mobile-input": ["./vendor/alawiemux/packages/mobile-input/src/index.ts"],
+      "@alawiemux/runtime": ["./vendor/alawiemux/packages/runtime/src/index.ts"],
+      "@alawiemux/sdk": ["./vendor/alawiemux/packages/sdk/src/index.ts"],
+      "@alawiemux/ui": ["./vendor/alawiemux/packages/ui/src/index.ts"],
+      "@alawiemux/plugin-memory-xray": ["./vendor/alawiemux/packages/plugins/memory-xray/src/index.ts"],
+      "@alawiemux/plugin-soullink": ["./vendor/alawiemux/packages/plugins/soullink/src/index.ts"],
+      "@alawiemux/plugin-netplay-rtc": ["./vendor/alawiemux/packages/plugins/netplay-rtc/src/index.ts"],
+      "@alawiemux/plugin-cloud-sync-delta": ["./vendor/alawiemux/packages/plugins/cloud-sync-delta/src/index.ts"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true

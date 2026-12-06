@@ -265,11 +265,28 @@ export async function downloadCloudRomBinary(
   }
 }
 
-export async function deleteCloudRomBinary(romHash: string): Promise<boolean> {
-  const res = await apiRequest(`/api/me/roms/${encodeURIComponent(romHash)}`, {
+export async function deleteCloudRomBinary(romHash: string, deleteSaves = false): Promise<boolean> {
+  const qs = deleteSaves ? '?deleteSaves=1' : '';
+  const res = await apiRequest(`/api/me/roms/${encodeURIComponent(romHash)}${qs}`, {
     method: 'DELETE',
   });
   return res.status >= 200 && res.status < 300;
+}
+
+export async function exportMyAccountData(): Promise<{ data?: Record<string, unknown>; error?: string }> {
+  const res = await apiRequest<Record<string, unknown>>('/api/me/export-data');
+  return { data: res.data, error: res.error };
+}
+
+export async function requestDeleteMyData(params: {
+  confirmText: string;
+  deleteAccount: boolean;
+}): Promise<{ ok?: boolean; accountDeleted?: boolean; error?: string }> {
+  const res = await apiRequest<{ ok: boolean; accountDeleted: boolean }>('/api/me/delete-data', {
+    method: 'POST',
+    body: params,
+  });
+  return { ok: res.data?.ok, accountDeleted: res.data?.accountDeleted, error: res.error };
 }
 
 export async function postGameSession(params: {
@@ -306,23 +323,48 @@ export async function mutateCollection(
   };
 }
 
+export async function fetchPlatformCloudSaves(romHash?: string): Promise<SaveSlotRecord[]> {
+  if (!inMemoryToken) return [];
+  const params = new URLSearchParams();
+  if (romHash) {
+    params.set('romHash', romHash);
+    params.set('includePayload', '1');
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await apiRequest<{ saves: SaveSlotRecord[] }>(`/api/me/saves${qs}`);
+  return Array.isArray(res.data?.saves) ? res.data.saves : [];
+}
+
+export async function fetchPlatformSavePayload(slotId: string): Promise<string | null> {
+  if (!inMemoryToken || !slotId) return null;
+  const res = await apiRequest<{ payloadBase64: string }>(
+    `/api/me/saves/${encodeURIComponent(slotId)}/payload`
+  );
+  return typeof res.data?.payloadBase64 === 'string' && res.data.payloadBase64.length > 0
+    ? res.data.payloadBase64
+    : null;
+}
+
 export async function pushPlatformCloudSave(
   save: SaveSlotRecord
 ): Promise<{
   saved?: SaveSlotRecord;
   backups?: SaveSlotBackupRecord[];
   newlyUnlocked?: UserAchievementRecord[];
+  cloudMirrored?: boolean;
   error?: string;
 }> {
   const res = await apiRequest<{
     saved: SaveSlotRecord;
     backups: SaveSlotBackupRecord[];
     newlyUnlocked: UserAchievementRecord[];
+    cloudMirrored?: boolean;
   }>('/api/me/saves', { method: 'POST', body: save });
   return {
     saved: res.data?.saved,
     backups: res.data?.backups,
     newlyUnlocked: res.data?.newlyUnlocked,
+    cloudMirrored: res.data?.cloudMirrored,
     error: res.error,
   };
 }
@@ -411,4 +453,33 @@ export async function postActivityComment(
     newlyUnlocked: res.data?.newlyUnlocked,
     error: res.error,
   };
+}
+
+export async function indexCloudRomServer(params: {
+  romHash: string;
+  title: string;
+  filename: string;
+  systemId: SystemId;
+  fileSizeBytes: number;
+  regionHint: string;
+  deviceLabel: string;
+  storagePath?: string;
+}): Promise<{ cloudRom?: CloudRomRecord; error?: string }> {
+  if (!inMemoryToken) return { error: 'Not signed in.' };
+  const res = await apiRequest<{ cloudRom: CloudRomRecord }>('/api/me/roms/index', {
+    method: 'POST',
+    body: params,
+  });
+  return { cloudRom: res.data?.cloudRom, error: res.error };
+}
+
+export async function syncAchievementsToServer(
+  achievements: UserAchievementRecord[],
+  milestones: UserMilestoneRecord[] = []
+): Promise<void> {
+  if (!inMemoryToken || (achievements.length === 0 && milestones.length === 0)) return;
+  await apiRequest('/api/me/achievements/sync', {
+    method: 'POST',
+    body: { achievements, milestones },
+  });
 }

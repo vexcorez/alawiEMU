@@ -1,9 +1,10 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+const ROOT_DIR = import.meta.dirname;
 
 export default defineConfig(() => {
   return {
@@ -86,33 +87,44 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
+        '@alawiemux/types': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/types/src/index.ts'),
+        '@alawiemux/vfs': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/vfs/src/index.ts'),
+        '@alawiemux/renderer': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/renderer/src/index.ts'),
+        '@alawiemux/audio': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/audio/src/index.ts'),
+        '@alawiemux/mobile-input': path.resolve(
+          ROOT_DIR,
+          'vendor/alawiemux/packages/mobile-input/src/index.ts'
+        ),
+        '@alawiemux/runtime': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/runtime/src/index.ts'),
+        '@alawiemux/sdk': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/sdk/src/index.ts'),
+        '@alawiemux/ui': path.resolve(ROOT_DIR, 'vendor/alawiemux/packages/ui/src/index.ts'),
+        '@alawiemux/plugin-memory-xray': path.resolve(
+          ROOT_DIR,
+          'vendor/alawiemux/packages/plugins/memory-xray/src/index.ts'
+        ),
+        '@alawiemux/plugin-soullink': path.resolve(
+          ROOT_DIR,
+          'vendor/alawiemux/packages/plugins/soullink/src/index.ts'
+        ),
+        '@alawiemux/plugin-netplay-rtc': path.resolve(
+          ROOT_DIR,
+          'vendor/alawiemux/packages/plugins/netplay-rtc/src/index.ts'
+        ),
+        '@alawiemux/plugin-cloud-sync-delta': path.resolve(
+          ROOT_DIR,
+          'vendor/alawiemux/packages/plugins/cloud-sync-delta/src/index.ts'
+        ),
       },
+    },
+    worker: {
+      format: 'es' as const,
     },
     build: {
       rollupOptions: {
@@ -120,16 +132,16 @@ export default defineConfig(() => {
           manualChunks(id: string) {
             if (id.includes('node_modules/@supabase')) return 'supabase';
             if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) return 'motion';
+            if (id.includes('node_modules/gsap')) return 'gsap';
+            if (id.includes('node_modules/@hugeicons')) return 'hugeicons';
+            if (id.includes('node_modules/nostalgist')) return 'nostalgist';
             if (id.includes('node_modules/lucide-react')) return 'icons';
           },
         },
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

@@ -29,7 +29,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         type="button"
         onClick={handleClick}
         aria-label="Install alawiEMU app"
-        className={`inline-flex items-center gap-2 rounded-lg border border-[#2B2F36] dark:border-[#2B2F36] border-neutral-300 bg-transparent hover:bg-neutral-200/60 dark:hover:bg-[#21242A] text-neutral-900 dark:text-[#F4F4F5] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+        className={`inline-flex items-center gap-2 rounded-lg border border-white/10 dark:border-white/10 border-neutral-300 bg-transparent hover:bg-neutral-200/60 dark:hover:bg-[#21242A] text-neutral-900 dark:text-[#F4F4F5] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           compact ? 'px-3 py-1.5 text-xs min-h-[36px]' : 'px-4 py-2 text-sm min-h-[44px]'
         }`}
       >
@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           aria-modal="true"
           aria-labelledby="pwa-install-title"
         >
-          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#191B1F] border border-neutral-200 dark:border-[#2B2F36] p-6 text-neutral-900 dark:text-[#F4F4F5]">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#14161C] border border-neutral-200 dark:border-white/10 p-6 text-neutral-900 dark:text-[#F4F4F5]">
             <div className="flex items-start justify-between gap-4">
               <h2 id="pwa-install-title" className="text-lg font-display font-bold">
                 Install alawiEMU as an App
@@ -80,7 +80,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="px-4 py-2 min-h-[40px] rounded-lg bg-[#D4441F] hover:bg-[#B83817] text-white text-sm font-medium transition-colors cursor-pointer"
+                className="px-4 py-2 min-h-[40px] rounded-lg bg-[#F97316] hover:bg-[#B83817] text-[#08090B] text-sm font-medium transition-colors cursor-pointer"
               >
                 Got it
               </button>
@@ -101,10 +101,10 @@ export const OfflineIndicator: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-16 md:bottom-4 left-4 z-40 flex items-center gap-2 rounded-lg bg-[#191B1F] border border-amber-500/50 px-3 py-2 text-xs font-medium text-amber-300"
+      className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-4 left-4 z-40 flex items-center gap-2 rounded-lg bg-[#14161C] border border-amber-500/50 px-3 py-2 text-xs font-medium text-amber-300"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline mode active — saves queued locally for alawiEMU Cloud Sync</span>
+      <span>Offline mode active: saves queued locally for alawiEMU Cloud Sync</span>
     </div>
   );
 };

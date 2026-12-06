@@ -236,6 +236,100 @@ export function detectRomSystem(filename: string, headerBytes?: Uint8Array): Rom
         regionHint: ndsCode || 'NTR',
       };
     }
+
+    // Atari Lynx ("LYNX" magic at 0x00)
+    if (
+      headerBytes[0] === 0x4c &&
+      headerBytes[1] === 0x59 &&
+      headerBytes[2] === 0x4e &&
+      headerBytes[3] === 0x58
+    ) {
+      return {
+        systemId: 'lynx',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: 'Lynx',
+      };
+    }
+
+    // Sega Master System ("TMR SEGA" at 0x7FF0)
+    if (
+      headerBytes.length >= 0x7ff8 &&
+      headerBytes[0x7ff0] === 0x54 &&
+      headerBytes[0x7ff1] === 0x4d &&
+      headerBytes[0x7ff2] === 0x52 &&
+      headerBytes[0x7ff3] === 0x20 &&
+      headerBytes[0x7ff4] === 0x53 &&
+      headerBytes[0x7ff5] === 0x45 &&
+      headerBytes[0x7ff6] === 0x47 &&
+      headerBytes[0x7ff7] === 0x41
+    ) {
+      return {
+        systemId: ext === '.gg' ? 'gg' : 'sms',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: ext === '.gg' ? 'Game Gear' : 'SMS',
+      };
+    }
+
+    // Sega 32X / Genesis / Mega Drive ("SEGA 32X" / "SEGA" at 0x100)
+    if (
+      headerBytes.length >= 0x104 &&
+      headerBytes[0x100] === 0x53 &&
+      headerBytes[0x101] === 0x45 &&
+      headerBytes[0x102] === 0x47 &&
+      headerBytes[0x103] === 0x41
+    ) {
+      const consoleIdent = readAscii(headerBytes, 0x100, 16);
+      const is32x = consoleIdent.includes('32X') || ext === '.32x';
+      const mdTitle = headerBytes.length >= 0x150 ? readAscii(headerBytes, 0x120, 48) : '';
+      return {
+        systemId: is32x ? 'sega32x' : 'md',
+        detectedTitle: mdTitle.length >= 3 ? mdTitle : fallbackTitle,
+        headerValid: true,
+        regionHint: is32x ? '32X' : 'MD',
+      };
+    }
+
+    // ISO9660 Primary Volume Descriptor (CD001 at 0x8001, 0x9319, or 0x9311) -> PSP GAME vs PS1
+    for (const cdOffset of [0x8001, 0x9319, 0x9311]) {
+      if (
+        headerBytes.length >= cdOffset + 71 &&
+        headerBytes[cdOffset] === 0x43 &&
+        headerBytes[cdOffset + 1] === 0x44 &&
+        headerBytes[cdOffset + 2] === 0x30 &&
+        headerBytes[cdOffset + 3] === 0x30 &&
+        headerBytes[cdOffset + 4] === 0x31
+      ) {
+        const systemIdent = readAscii(headerBytes, cdOffset + 7, 32);
+        const volumeIdent = readAscii(headerBytes, cdOffset + 39, 32);
+        const isPsp = systemIdent.includes('PSP GAME');
+        return {
+          systemId: isPsp ? 'psp' : 'psx',
+          detectedTitle: volumeIdent.length >= 3 ? volumeIdent : fallbackTitle,
+          headerValid: true,
+          regionHint: isPsp ? 'PSP UMD' : 'PS1 ISO',
+        };
+      }
+    }
+
+    // Raw 2352-byte CD-ROM sync header (00 FF*10 00) -> PS1 disc track
+    if (
+      headerBytes.length >= 16 &&
+      headerBytes[0] === 0x00 &&
+      headerBytes[1] === 0xff &&
+      headerBytes[2] === 0xff &&
+      headerBytes[3] === 0xff &&
+      headerBytes[10] === 0xff &&
+      headerBytes[11] === 0x00
+    ) {
+      return {
+        systemId: 'psx',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: 'PS1 BIN',
+      };
+    }
   }
 
   // 2. Fallback to extension mapping

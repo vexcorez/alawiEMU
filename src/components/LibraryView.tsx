@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
 import {
   ArrowRight,
   Clock,
@@ -21,56 +20,48 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { formatByteSize, type SaveSlotRecord } from '../lib/emulatorLogic';
+import { formatByteSize, type PerformancePreset, type SaveSlotRecord } from '../lib/emulatorLogic';
 import type { RomEntry } from '../lib/localDb';
-import type {
-  CompletionStatus,
-  GameMetadataRecord,
-  UserCollection,
+import {
+  DEFAULT_COMPANION_CONFIG,
+  type CompletionStatus,
+  type GameMetadataRecord,
+  type UserCollection,
 } from '../lib/platformTypes';
 import { cleanNoIntroTitle, getLibretroThumbnailUrl } from '../lib/romSanitizer';
+import { BIG_ROM_THRESHOLD_BYTES, USER_CLOUD_ROM_QUOTA_BYTES } from '../lib/cloudRomChunker';
 import { formatDurationCompact } from '../lib/statsLogic';
-import { CONSOLE_SYSTEMS, type SystemId } from '../lib/systems';
-import { MascotImage } from './MascotImage';
-import { SPRING_TACTILE, TactileButton } from './MotionPrimitives';
-
-const EMPTY_MASCOT_SRC = '/src/assets/images/mascot_dino_empty_1795895129025.jpg';
-
-const FILTER_SYSTEMS: Array<{ id: 'all' | SystemId; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'nds', label: 'DS' },
-  { id: 'gba', label: 'GBA' },
-  { id: 'psp', label: 'PSP' },
-  { id: 'snes', label: 'SNES' },
-  { id: 'nes', label: 'NES' },
-  { id: 'n64', label: 'N64' },
-  { id: 'psx', label: 'PS1' },
-  { id: 'gbc', label: 'GBC' },
-  { id: 'gb', label: 'GB' },
-  { id: 'md', label: 'Genesis' },
-  { id: '3ds', label: '3DS' },
-];
+import { CONSOLE_SYSTEMS, SYSTEM_LIST, VENDOR_ORDER, type ConsoleVendor, type SystemId } from '../lib/systems';
+import { DinoSprite } from './DinoSprite';
+import { TactileButton } from './MotionPrimitives';
+import { AnimatedList, Magnet } from './reactbits';
 
 type StatusFilter = 'all' | 'favorites' | CompletionStatus;
 type SortKey = 'recent' | 'title' | 'playtime' | 'added';
-type LibraryViewMode = 'grid' | 'list' | 'shelf';
+type LibraryViewMode = 'shelf' | 'list' | 'grid';
 
-const SHELL_STYLE_BY_SYSTEM: Record<
-  SystemId,
-  { shellBg: string; ridgeColor: string; labelAccent: string; formFactor: 'cart' | 'disc' | 'card' }
+const VENDOR_SHELL_DEFAULTS: Record<
+  ConsoleVendor,
+  { shellBg: string; labelAccent: string; formFactor: 'cart' | 'disc' | 'card' }
 > = {
-  gb: { shellBg: '#4E544C', ridgeColor: '#363B34', labelAccent: '#7C9A7A', formFactor: 'cart' },
-  gbc: { shellBg: '#3E4658', ridgeColor: '#2A303E', labelAccent: '#5B9BD5', formFactor: 'cart' },
-  gba: { shellBg: '#2F333C', ridgeColor: '#1E2128', labelAccent: '#D4441F', formFactor: 'cart' },
-  nds: { shellBg: '#252830', ridgeColor: '#181A20', labelAccent: '#E2B64F', formFactor: 'card' },
-  '3ds': { shellBg: '#2C3038', ridgeColor: '#1B1D23', labelAccent: '#D4441F', formFactor: 'card' },
-  nes: { shellBg: '#5A5D63', ridgeColor: '#3E4045', labelAccent: '#D4441F', formFactor: 'cart' },
-  snes: { shellBg: '#50525C', ridgeColor: '#373942', labelAccent: '#8F84B8', formFactor: 'cart' },
-  n64: { shellBg: '#3D414A', ridgeColor: '#272A31', labelAccent: '#7C9A7A', formFactor: 'cart' },
-  md: { shellBg: '#1D1F24', ridgeColor: '#111216', labelAccent: '#D4441F', formFactor: 'cart' },
-  psx: { shellBg: '#1F2229', ridgeColor: '#13151A', labelAccent: '#E2B64F', formFactor: 'disc' },
-  psp: { shellBg: '#23262E', ridgeColor: '#15171D', labelAccent: '#5B9BD5', formFactor: 'disc' },
+  Nintendo: { shellBg: '#2B303A', labelAccent: '#F97316', formFactor: 'cart' },
+  Sega: { shellBg: '#1D1F26', labelAccent: '#5B9BD5', formFactor: 'cart' },
+  Sony: { shellBg: '#1F2229', labelAccent: '#E2B64F', formFactor: 'disc' },
+  Atari: { shellBg: '#27252B', labelAccent: '#F97316', formFactor: 'cart' },
+  Arcade: { shellBg: '#23202A', labelAccent: '#EF4444', formFactor: 'card' },
+  Computers: { shellBg: '#282C34', labelAccent: '#22C55E', formFactor: 'card' },
+  'Handhelds & Classic': { shellBg: '#32363E', labelAccent: '#22C55E', formFactor: 'cart' },
+  Fantasy: { shellBg: '#202632', labelAccent: '#22C55E', formFactor: 'card' },
 };
+
+function getShellStyle(systemId: SystemId) {
+  const sys = CONSOLE_SYSTEMS[systemId];
+  const base = VENDOR_SHELL_DEFAULTS[sys?.vendor || 'Nintendo'];
+  if (systemId === 'psx' || systemId === 'psp' || systemId === 'segacd' || systemId === 'saturn' || systemId === '3do' || systemId === 'pcfx') {
+    return { ...base, formFactor: 'disc' as const };
+  }
+  return base;
+}
 
 interface LibraryViewProps {
   roms: RomEntry[];
@@ -81,6 +72,7 @@ interface LibraryViewProps {
   collections: UserCollection[];
   isSignedIn: boolean;
   loading: boolean;
+  performancePreset?: PerformancePreset;
   activeSystem: 'all' | SystemId;
   searchQuery: string;
   onChangeSystem: (sys: 'all' | SystemId) => void;
@@ -91,7 +83,7 @@ interface LibraryViewProps {
   onSyncRomToCloud: (rom: RomEntry) => void;
   onDownloadCloudRom: (rom: RomEntry) => void;
   onOpenGameDetail: (rom: RomEntry) => void;
-  onRemoveRom: (rom: RomEntry) => void;
+  onRemoveRom: (rom: RomEntry, deleteSaves?: boolean) => void | Promise<void>;
   onTriggerRomUpload: () => void;
   onDropFiles: (files: FileList) => void;
   onOpenOnboarding?: () => void;
@@ -114,6 +106,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   collections,
   isSignedIn,
   loading,
+  performancePreset = 'balanced',
   activeSystem,
   searchQuery,
   onChangeSystem,
@@ -134,11 +127,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedCollectionId, setSelectedCollectionId] = useState<string>('all');
   const [sortKey, setSortKey] = useState<SortKey>('recent');
-  const [viewMode, setViewMode] = useState<LibraryViewMode>('grid');
+  const [viewMode, setViewMode] = useState<LibraryViewMode>('shelf');
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [showNewCollection, setShowNewCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [creatingCollection, setCreatingCollection] = useState(false);
+  const [deleteTargetRom, setDeleteTargetRom] = useState<RomEntry | null>(null);
+  const [alsoDeleteSaves, setAlsoDeleteSaves] = useState(false);
+  const [deletingRom, setDeletingRom] = useState(false);
 
   const handleSelectViewMode = (mode: LibraryViewMode) => {
     setViewMode(mode);
@@ -207,6 +203,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return sorted;
   }, [roms, gameMetaMap, activeSystem, searchQuery, activeCollection, statusFilter, sortKey]);
 
+  const cloudRomsList = useMemo(
+    () => roms.filter((r) => r.cloudSyncStatus === 'synced' || r.cloudSyncStatus === 'cloud-only'),
+    [roms]
+  );
+  const cloudUsedBytes = useMemo(
+    () => cloudRomsList.reduce((sum, r) => sum + (r.fileSizeBytes || 0), 0),
+    [cloudRomsList]
+  );
+  const hasBigRom = useMemo(
+    () => cloudRomsList.some((r) => (r.fileSizeBytes || 0) > BIG_ROM_THRESHOLD_BYTES),
+    [cloudRomsList]
+  );
+  const isQuotaLocked = cloudUsedBytes >= USER_CLOUD_ROM_QUOTA_BYTES;
+  const cloudQuotaPct = Math.min(
+    100,
+    Math.round((cloudUsedBytes / USER_CLOUD_ROM_QUOTA_BYTES) * 100)
+  );
+
   const featuredRom =
     activeSystem === 'all' &&
     statusFilter === 'all' &&
@@ -247,19 +261,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }}
     >
       {/* Header Row */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-6 border-b border-neutral-200 dark:border-[#24272E]">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-6 border-b border-neutral-200 dark:border-white/10">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight">My Library</h1>
           <p className="mt-1.5 text-sm text-neutral-600 dark:text-neutral-400">
-            <span className="font-mono tabular-nums">{roms.length}</span> cartridges
+            <span className="tabular-nums">{roms.length}</span> cartridges
             {isSignedIn ? (
               <>
                 {' '}
-                (<span className="font-mono tabular-nums">{cloudSyncedCount}</span> in Cloud Vault)
+                (<span className="tabular-nums">{cloudSyncedCount}</span> in Cloud Vault)
               </>
             ) : null}{' '}
-            · <span className="font-mono tabular-nums">{saves.length}</span> save slots ·{' '}
-            <span className="font-mono tabular-nums">{collections.length}</span> collections
+            · <span className="tabular-nums">{saves.length}</span> save slots ·{' '}
+            <span className="tabular-nums">{collections.length}</span> collections
           </p>
         </div>
 
@@ -275,57 +289,105 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               value={searchQuery}
               onChange={(e) => onChangeSearch(e.target.value)}
               placeholder="Filter by title or console..."
-              className="w-full sm:w-64 pl-10 pr-4 py-2 min-h-[44px] rounded-lg bg-white dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36] text-sm text-[#141518] dark:text-[#F4F4F5] placeholder:text-neutral-500 focus:border-[#D4441F] focus:outline-none"
+              className="w-full sm:w-64 pl-10 pr-4 py-2 min-h-[44px] rounded-lg bg-white dark:bg-[#14161C] border border-neutral-300 dark:border-white/10 text-sm text-[#141518] dark:text-[#F4F4F5] placeholder:text-neutral-500 focus:border-[#F97316] focus:outline-none"
             />
           </div>
 
-          <TactileButton
-            type="button"
-            onClick={onTriggerRomUpload}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[44px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-[#D4441F] text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <HardDriveUpload className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
-            <span>{isSignedIn ? 'Import ROM' : 'Sign Up to Play'}</span>
-          </TactileButton>
+          <Magnet padding={50} magnetStrength={3.5} scale={1.02} disabled={performancePreset === 'low-end'}>
+            <TactileButton
+              type="button"
+              onClick={onTriggerRomUpload}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[44px] rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <HardDriveUpload className="w-4 h-4" strokeWidth={1.5} />
+              <span>{isSignedIn ? 'Insert ROM' : 'Sign Up to Play'}</span>
+            </TactileButton>
+          </Magnet>
         </div>
       </div>
 
-      {/* Console System Filter Tabs */}
-      <div
-        role="tablist"
-        aria-label="Filter library by console system"
-        className="mt-6 flex items-center gap-1.5 overflow-x-auto pb-2"
-      >
-        {FILTER_SYSTEMS.map((tab) => {
-          const active = activeSystem === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onChangeSystem(tab.id)}
-              className={`relative px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                active
-                  ? 'text-white'
-                  : 'text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-[#191B1F]'
-              }`}
+      {/* Cloud Storage Quota Meter (250 MB base + 1 Big ROM overflow rule) */}
+      {isSignedIn && (
+        <div className="mt-5 rounded-xl border border-[var(--border-hairline)] bg-[#181A20] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Cloud className={`w-4 h-4 shrink-0 ${isQuotaLocked ? 'text-[#F59E0B]' : 'text-[#22C55E]'}`} strokeWidth={1.5} />
+            <div>
+              <span className="font-semibold text-[#F4F4F5]">Cloud Storage</span>
+              <span className="ml-2 text-[#A1A1AA] tabular-nums">
+                {(cloudUsedBytes / (1024 * 1024)).toFixed(1)} / 250 MB ({cloudQuotaPct}%)
+              </span>
+              <span className="ml-2 text-[11px] text-[#71717A]">
+                {isQuotaLocked
+                  ? 'Over 250 MB with a large ROM. Delete it to add more games.'
+                  : hasBigRom
+                    ? '1 large ROM slot active.'
+                    : 'Includes 1 large ROM slot (>200 MB).'}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="w-full sm:w-44 h-2 rounded-full bg-[#101114] overflow-hidden border border-[var(--border-hairline)]">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  cloudQuotaPct >= 90 ? 'bg-[#EF4444]' : 'bg-[#F97316]'
+                }`}
+                style={{ width: `${cloudQuotaPct}%` }}
+              />
+            </div>
+            <a
+              href="/legal#storage-policy"
+              className="text-[11px] text-[#71717A] hover:text-[#F97316] shrink-0 underline"
             >
-              {active && (
-                <motion.span
-                  layoutId="library-filter-pill"
-                  transition={SPRING_TACTILE}
-                  className="absolute inset-0 rounded-lg bg-[#D4441F]"
-                />
-              )}
-              <span className="relative z-10">{tab.label}</span>
+              Rules
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* Console System Filter Dropdown (All 42 Consoles) */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <label
+            htmlFor="library-system-filter"
+            className="text-xs font-semibold text-neutral-600 dark:text-neutral-400"
+          >
+            Console
+          </label>
+          <select
+            id="library-system-filter"
+            value={activeSystem}
+            onChange={(e) => onChangeSystem(e.target.value as 'all' | SystemId)}
+            className="px-3 py-2 min-h-[38px] rounded-lg bg-white dark:bg-[#14161C] border border-neutral-300 dark:border-white/10 text-xs font-medium text-[#141518] dark:text-[#F4F4F5] focus:border-[#F97316] focus:outline-none"
+          >
+            <option value="all">All {SYSTEM_LIST.length} Consoles</option>
+            {VENDOR_ORDER.map((vendor) => {
+              const group = SYSTEM_LIST.filter((s) => s.vendor === vendor);
+              if (group.length === 0) return null;
+              return (
+                <optgroup key={vendor} label={vendor}>
+                  {group.map((sys) => (
+                    <option key={sys.id} value={sys.id}>
+                      {sys.name} ({sys.shortName})
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
+          </select>
+          {activeSystem !== 'all' && (
+            <button
+              type="button"
+              onClick={() => onChangeSystem('all')}
+              className="text-xs text-[#F97316] hover:underline cursor-pointer"
+            >
+              Reset
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
       {/* Collections, Completion Status & Sort Controls */}
-      <div className="mt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-neutral-200 dark:border-[#24272E]">
+      <div className="mt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-neutral-200 dark:border-white/10">
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
@@ -342,8 +404,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onClick={() => setStatusFilter(f.id)}
               className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 statusFilter === f.id
-                  ? 'border-[#D4441F] bg-[#D4441F]/10 text-[#D4441F] dark:text-[#FF7A52]'
-                  : 'border-neutral-200 dark:border-[#2B2F36] text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
+                  ? 'border-[#F97316] bg-[#F97316]/10 text-[#F97316] dark:text-[#FB923C]'
+                  : 'border-neutral-200 dark:border-white/10 text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
               }`}
             >
               {f.label}
@@ -354,26 +416,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={() => setShowNewCollection((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-dashed border-neutral-300 dark:border-[#3A3F4A] text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:border-[#D4441F] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-dashed border-neutral-300 dark:border-[#3A3F4A] text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:border-[#F97316] cursor-pointer"
             >
-              <FolderPlus className="w-3.5 h-3.5 text-[#7C9A7A]" />
+              <FolderPlus className="w-3.5 h-3.5 text-[#22C55E]" />
               <span>New Collection</span>
             </button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          {/* View Toggle: Grid / List / Retro Shelf */}
+          {/* View Toggle: Shelf / List / Grid */}
           <div
             role="group"
             aria-label="Library view mode"
-            className="inline-flex items-center rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-0.5"
+            className="inline-flex items-center rounded-lg border border-neutral-300 dark:border-white/10 bg-white dark:bg-[#14161C] p-0.5"
           >
             {(
               [
-                { id: 'grid', label: 'Grid', Icon: LayoutGrid },
-                { id: 'list', label: 'List', Icon: ListIcon },
                 { id: 'shelf', label: 'Shelf', Icon: Library },
+                { id: 'list', label: 'List', Icon: ListIcon },
+                { id: 'grid', label: 'Cards', Icon: LayoutGrid },
               ] as const
             ).map(({ id, label, Icon }) => {
               const active = viewMode === id;
@@ -384,7 +446,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   onClick={() => handleSelectViewMode(id)}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[32px] rounded-md text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#D4441F] text-white'
+                      ? 'bg-[#F97316] text-[#08090B]'
                       : 'text-neutral-600 dark:text-neutral-400 hover:text-[#141518] dark:hover:text-white'
                   }`}
                 >
@@ -404,10 +466,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               id="library-sort"
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
-              className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-white dark:bg-[#191B1F] border border-neutral-300 dark:border-[#2B2F36] text-xs text-[#141518] dark:text-[#F4F4F5] focus:border-[#D4441F] focus:outline-none"
+              className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-white dark:bg-[#14161C] border border-neutral-300 dark:border-white/10 text-xs text-[#141518] dark:text-[#F4F4F5] focus:border-[#F97316] focus:outline-none"
             >
               <option value="recent">Recently Played</option>
-              <option value="title">Title (A–Z)</option>
+              <option value="title">Title (A to Z)</option>
               <option value="playtime">Most Played</option>
               <option value="added">Date Added</option>
             </select>
@@ -419,7 +481,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {showNewCollection && isSignedIn && (
         <form
           onSubmit={handleCreateCollectionSubmit}
-          className="mt-4 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+          className="mt-4 rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
         >
           <input
             type="text"
@@ -427,12 +489,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onChange={(e) => setNewCollectionName(e.target.value)}
             placeholder="Collection name (e.g. JRPG Classics, Speedrun Picks)..."
             maxLength={48}
-            className="flex-1 px-3 py-2 min-h-[40px] rounded-lg bg-neutral-50 dark:bg-[#111214] border border-neutral-300 dark:border-[#2B2F36] text-sm focus:border-[#D4441F] focus:outline-none"
+            className="flex-1 px-3 py-2 min-h-[40px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-sm focus:border-[#F97316] focus:outline-none"
           />
           <TactileButton
             type="submit"
             disabled={creatingCollection || !newCollectionName.trim()}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] disabled:opacity-60 text-[#08090B] text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{creatingCollection ? 'Creating...' : 'Create Collection'}</span>
@@ -448,8 +510,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={() => setSelectedCollectionId('all')}
             className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-medium border cursor-pointer ${
               selectedCollectionId === 'all'
-                ? 'border-[#7C9A7A] bg-[#7C9A7A]/15 text-[#141518] dark:text-[#F4F4F5]'
-                : 'border-neutral-200 dark:border-[#2B2F36] text-neutral-500'
+                ? 'border-[#22C55E] bg-[#22C55E]/15 text-[#141518] dark:text-[#F4F4F5]'
+                : 'border-neutral-200 dark:border-white/10 text-neutral-500'
             }`}
           >
             All Collections
@@ -459,8 +521,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               key={col.id}
               className={`inline-flex items-center rounded-lg border ${
                 selectedCollectionId === col.id
-                  ? 'border-[#7C9A7A] bg-[#7C9A7A]/15'
-                  : 'border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F]'
+                  ? 'border-[#22C55E] bg-[#22C55E]/15'
+                  : 'border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C]'
               }`}
             >
               <button
@@ -469,7 +531,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="px-3 py-1.5 min-h-[34px] text-xs font-medium cursor-pointer"
               >
                 {col.name}{' '}
-                <span className="font-mono text-[11px] text-neutral-500">
+                <span className="text-[11px] text-neutral-500">
                   ({col.romHashes.length})
                 </span>
               </button>
@@ -490,7 +552,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {dragging && (
-        <div className="mt-4 rounded-xl border-2 border-dashed border-[#D4441F] bg-[#D4441F]/10 p-6 text-center text-sm font-medium text-[#D4441F] dark:text-[#FF7A52]">
+        <div className="mt-4 rounded-xl border-2 border-dashed border-[#F97316] bg-[#F97316]/10 p-6 text-center text-sm font-medium text-[#F97316] dark:text-[#FB923C]">
           Release to cache cartridge offline and sync to your private alawiEMU Cloud Vault
         </div>
       )}
@@ -498,24 +560,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Real Skeleton Loader State */}
       {loading ? (
         <div className="mt-8 space-y-6" aria-busy="true" aria-label="Loading cartridges">
-          <div className="h-44 rounded-xl bg-neutral-200 dark:bg-[#191B1F] border border-neutral-300 dark:border-[#24272E] animate-pulse" />
+          <div className="h-44 rounded-xl border border-[var(--border-hairline)] skeleton-shimmer" />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[1, 2].map((i) => (
               <div
                 key={i}
-                className="h-28 rounded-xl bg-neutral-200 dark:bg-[#191B1F] border border-neutral-300 dark:border-[#24272E] animate-pulse"
+                className="h-28 rounded-xl border border-[var(--border-hairline)] skeleton-shimmer"
               />
             ))}
           </div>
         </div>
       ) : filteredRoms.length === 0 ? (
-        <div className="mt-10 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-8 sm:p-12 flex flex-col md:flex-row items-center gap-8">
-          <div className="w-44 h-44 rounded-xl overflow-hidden border border-neutral-200 dark:border-[#2B2F36] shrink-0 bg-[#141619]">
-            <MascotImage
-              src={EMPTY_MASCOT_SRC}
-              alt="alawiEMU plush dinosaur holding a neat stack of retro cartridges"
-              aspectClass="aspect-square"
-              className="w-full h-full object-cover"
+        <div className="mt-10 bento-tile p-8 sm:p-12 flex flex-col md:flex-row items-center gap-8">
+          <div className="w-36 h-36 rounded-2xl border border-neutral-200 dark:border-white/10 shrink-0 bg-neutral-100 dark:bg-[#101217] flex items-center justify-center">
+            <DinoSprite
+              config={DEFAULT_COMPANION_CONFIG}
+              mood="idle"
+              size={96}
+              showBackground
             />
           </div>
           <div className="space-y-3 text-center md:text-left">
@@ -535,7 +597,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <TactileButton
                 type="button"
                 onClick={onTriggerRomUpload}
-                className="px-4 py-2.5 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-medium transition-colors cursor-pointer"
+                className="px-4 py-2.5 min-h-[44px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-sm font-medium transition-colors cursor-pointer"
               >
                 {isSignedIn ? 'Import ROM File' : 'Sign Up to Import ROM'}
               </TactileButton>
@@ -543,9 +605,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenOnboarding}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-sm font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#22C55E] text-sm font-medium cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4 text-[#7C9A7A]" />
+                  <Sparkles className="w-4 h-4 text-[#22C55E]" />
                   <span>Boot Homebrew Demo</span>
                 </button>
               )}
@@ -561,7 +623,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     setStatusFilter('all');
                     setSelectedCollectionId('all');
                   }}
-                  className="px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] text-sm font-medium hover:bg-neutral-100 dark:hover:bg-[#21242A] transition-colors cursor-pointer"
+                  className="px-4 py-2.5 min-h-[44px] rounded-lg border border-neutral-300 dark:border-white/10 text-sm font-medium hover:bg-neutral-100 dark:hover:bg-[#21242A] transition-colors cursor-pointer"
                 >
                   Show All Cartridges
                 </button>
@@ -583,18 +645,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             return (
               <section
                 aria-label="Resume last played cartridge"
-                className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
+                className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
               >
                 <div className="lg:col-span-8 flex items-start gap-5">
                   {meta?.customArtworkUrl && (
                     <img
                       src={meta.customArtworkUrl}
                       alt={`${displayTitle} cover`}
-                      className="w-20 h-24 rounded-lg object-cover border border-neutral-200 dark:border-[#2B2F36] shrink-0 hidden sm:block"
+                      className="w-20 h-24 rounded-lg object-cover border border-neutral-200 dark:border-white/10 shrink-0 hidden sm:block"
                     />
                   )}
                   <div className="space-y-3 min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
                       <span>
                         Last Played · {CONSOLE_SYSTEMS[featuredRom.systemId].name} · {featuredRom.regionHint}
                         {meta?.status ? ` · ${STATUS_LABEL[meta.status]}` : ''}
@@ -617,7 +679,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight truncate">
                       {displayTitle}
                     </h2>
-                    <div className="pt-1 flex flex-wrap items-center gap-4 text-xs font-mono text-neutral-500 tabular-nums">
+                    <div className="pt-1 flex flex-wrap items-center gap-4 text-xs text-neutral-500 tabular-nums">
                       <span className="inline-flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5" />
                         {formatDurationCompact(totalSeconds)}
@@ -645,12 +707,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       disabled={featuredSyncing}
                       onClick={() => onSyncRomToCloud(featuredRom)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-medium whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#22C55E] text-xs font-medium whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
                       {featuredSyncing ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <CloudUpload className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                        <CloudUpload className="w-3.5 h-3.5 text-[#22C55E]" />
                       )}
                       <span>{featuredSyncing ? 'Syncing...' : 'Sync to Cloud'}</span>
                     </button>
@@ -660,7 +722,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       disabled={featuredSyncing}
                       onClick={() => onDownloadCloudRom(featuredRom)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-medium whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#22C55E] text-xs font-medium whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
                       {featuredSyncing ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -673,14 +735,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenGameDetail(featuredRom)}
-                    className="px-4 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-sm font-medium whitespace-nowrap cursor-pointer"
+                    className="px-4 py-3 min-h-[48px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#F97316] text-sm font-medium whitespace-nowrap cursor-pointer"
                   >
                     Game Details
                   </button>
                   <TactileButton
                     type="button"
                     onClick={() => onLaunchRom(featuredRom)}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[48px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[48px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
                   >
                     {featuredRom.cloudSyncStatus === 'cloud-only' ? (
                       <>
@@ -699,185 +761,217 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             );
           })()}
 
-          {/* Cartridge Collection: Retro Shelf / List / Grid */}
+          {/* Game Collection: Clean Cover Shelf View */}
           {listRoms.length > 0 && viewMode === 'shelf' && (
-            <section aria-label="Retro cartridge shelf" className="space-y-6">
-              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-neutral-100/70 dark:bg-[#141619] p-6">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-                  {filteredRoms.map((rom) => {
-                    const sys = CONSOLE_SYSTEMS[rom.systemId];
-                    const meta = gameMetaMap[rom.romHash];
-                    const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
-                    const totalSeconds = Math.max(rom.playTimeSeconds, meta?.playTimeSeconds ?? 0);
-                    const playHours = totalSeconds / 3600;
-                    const wearOpacity = Math.min(0.28, playHours * 0.015);
-                    const shell = SHELL_STYLE_BY_SYSTEM[rom.systemId] || SHELL_STYLE_BY_SYSTEM.gba;
-                    const fallbackThumb = !failedThumbIds[rom.id]
-                      ? getLibretroThumbnailUrl(rom.systemId, displayTitle, rom.regionHint)
-                      : null;
-                    const coverSrc = meta?.customArtworkUrl || fallbackThumb;
+            <section aria-label="Game shelf">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                {filteredRoms.map((rom) => {
+                  const sys = CONSOLE_SYSTEMS[rom.systemId];
+                  const meta = gameMetaMap[rom.romHash];
+                  const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
+                  const totalSeconds = Math.max(rom.playTimeSeconds, meta?.playTimeSeconds ?? 0);
+                  const shell = getShellStyle(rom.systemId);
+                  const fallbackThumb = !failedThumbIds[rom.id]
+                    ? getLibretroThumbnailUrl(rom.systemId, displayTitle, rom.regionHint)
+                    : null;
+                  const coverSrc = meta?.customArtworkUrl || fallbackThumb;
+                  const isBusy = syncingRomId === rom.id;
 
-                    return (
-                      <article
-                        key={rom.id}
-                        className="group flex flex-col items-center"
+                  return (
+                    <article key={rom.id} className="group flex flex-col gap-2.5">
+                      <div
+                        onClick={() => onLaunchRom(rom)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') onLaunchRom(rom);
+                        }}
+                        style={{ backgroundColor: shell.shellBg }}
+                        className="relative w-full aspect-[3/4] rounded-xl border border-black/30 dark:border-white/10 shadow-md overflow-hidden cursor-pointer transition-transform duration-200 group-hover:-translate-y-1 flex flex-col justify-between"
                       >
-                        {/* Tactile Hardware Cartridge / Jewel Case Shell */}
-                        <div
-                          onClick={() => onLaunchRom(rom)}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') onLaunchRom(rom);
-                          }}
-                          style={{ backgroundColor: shell.shellBg }}
-                          className={`relative w-full ${
-                            shell.formFactor === 'disc' ? 'aspect-square' : 'aspect-[4/5]'
-                          } rounded-xl p-2.5 shadow-lg border border-black/35 cursor-pointer transition-transform duration-200 group-hover:-translate-y-1.5 flex flex-col justify-between overflow-hidden`}
-                        >
-                          {/* Molded Hardware Grip Ridges */}
-                          <div className="flex items-center justify-between gap-2 pb-1.5">
-                            <div className="flex flex-col gap-0.5 w-10">
-                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
-                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
-                              <span className="h-0.5 rounded-full" style={{ backgroundColor: shell.ridgeColor }} />
-                            </div>
-                            <span className="font-mono text-[10px] font-bold tracking-wider text-white/85 uppercase">
-                              {sys.shortName}
-                            </span>
-                            <span
-                              title={
-                                rom.cloudSyncStatus === 'synced'
-                                  ? 'Cloud Synced'
-                                  : rom.cloudSyncStatus === 'cloud-only'
-                                    ? 'In Cloud Vault'
-                                    : 'Local Only'
+                        {coverSrc ? (
+                          <img
+                            src={coverSrc}
+                            alt={`${displayTitle} cover`}
+                            loading="lazy"
+                            onError={() => {
+                              if (!meta?.customArtworkUrl) {
+                                setFailedThumbIds((prev) => ({ ...prev, [rom.id]: true }));
                               }
-                              className={`w-2 h-2 rounded-full ${
-                                rom.cloudSyncStatus === 'synced'
-                                  ? 'bg-emerald-400'
-                                  : rom.cloudSyncStatus === 'cloud-only'
-                                    ? 'bg-sky-400'
-                                    : 'bg-neutral-400'
-                              }`}
+                            }}
+                            className="absolute inset-0 w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="relative z-10 flex-1 p-4 flex flex-col items-center justify-center text-center gap-2">
+                            <div
+                              className="w-8 h-1 rounded-full"
+                              style={{ backgroundColor: shell.labelAccent }}
                             />
+                            <div className="font-display text-sm font-bold text-white line-clamp-3 leading-snug">
+                              {displayTitle}
+                            </div>
                           </div>
+                        )}
 
-                          {/* Recessed Sticker Label / Cover Art */}
-                          <div className="relative flex-1 rounded-md overflow-hidden bg-[#111214] border border-black/50 flex items-center justify-center">
-                            {coverSrc ? (
-                              <img
-                                src={coverSrc}
-                                alt={`${displayTitle} cartridge label`}
-                                loading="lazy"
-                                onError={() => {
-                                  if (!meta?.customArtworkUrl) {
-                                    setFailedThumbIds((prev) => ({ ...prev, [rom.id]: true }));
-                                  }
-                                }}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <div className="p-3 text-center space-y-1.5">
-                                <div
-                                  className="w-8 h-1 mx-auto rounded-full"
-                                  style={{ backgroundColor: shell.labelAccent }}
-                                />
-                                <div className="font-display text-xs font-bold text-white line-clamp-3 leading-snug">
-                                  {displayTitle}
-                                </div>
-                                <div className="font-mono text-[9px] text-neutral-400">
-                                  {rom.regionHint}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Play-wear patina overlay scaled by hours played */}
-                            {wearOpacity > 0.01 && (
-                              <div
-                                aria-hidden="true"
-                                style={{ opacity: wearOpacity }}
-                                className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-amber-950/60 via-transparent to-white/30 mix-blend-overlay"
-                              />
-                            )}
-                          </div>
-
-                          {/* Bottom Pin Notch */}
-                          <div className="pt-1.5 flex items-center justify-between font-mono text-[9px] text-white/65">
-                            <span>{formatDurationCompact(totalSeconds)}</span>
-                            <span>{saveCountByHash.get(rom.romHash) ?? 0} saves</span>
-                          </div>
+                        <div className="relative z-10 p-2.5 flex items-center justify-between gap-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent">
+                          <span className="px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold tracking-wider text-white uppercase">
+                            {sys.shortName}
+                          </span>
+                          <span
+                            title={
+                              rom.cloudSyncStatus === 'synced'
+                                ? 'Saved in Cloud'
+                                : rom.cloudSyncStatus === 'cloud-only'
+                                  ? 'In Cloud (click to download)'
+                                  : 'Saved on this device'
+                            }
+                            className={`w-2.5 h-2.5 rounded-full border border-black/40 ${
+                              rom.cloudSyncStatus === 'synced'
+                                ? 'bg-[#22C55E]'
+                                : rom.cloudSyncStatus === 'cloud-only'
+                                  ? 'bg-sky-400'
+                                  : 'bg-neutral-400'
+                            }`}
+                          />
                         </div>
 
-                        {/* Wooden / Matte Shelf Plank Lip + Quick Actions */}
-                        <div className="w-full mt-2.5 flex items-center justify-between gap-2 px-0.5">
+                        <div className="relative z-10 p-2.5 flex items-center justify-between bg-gradient-to-t from-black/80 via-black/35 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                          <span className="text-[11px] font-medium text-white/85 tabular-nums">
+                            {formatDurationCompact(totalSeconds)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F97316] text-[#08090B] text-[11px] font-bold">
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>{rom.cloudSyncStatus === 'cloud-only' ? 'Get' : 'Play'}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start justify-between gap-2 px-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenGameDetail(rom)}
+                          className="text-xs font-semibold text-left text-[#141518] dark:text-[#F4F4F5] hover:text-[#F97316] line-clamp-1 cursor-pointer"
+                        >
+                          {displayTitle}
+                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isSignedIn && rom.cloudSyncStatus === 'local' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onSyncRomToCloud(rom)}
+                              title="Back up game to Cloud"
+                              className="text-[11px] text-[#22C55E] hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? 'Syncing...' : 'Cloud'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenGameDetail(rom)}
-                            className="text-xs font-semibold truncate text-left hover:text-[#D4441F] cursor-pointer"
-                          >
-                            {displayTitle}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenGameDetail(rom)}
-                            className="text-[11px] font-mono text-neutral-500 hover:text-[#D4441F] shrink-0 cursor-pointer"
+                            className="text-[11px] text-neutral-500 hover:text-[#F97316] cursor-pointer"
                           >
                             Edit
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAlsoDeleteSaves(false);
+                              setDeleteTargetRom(rom);
+                            }}
+                            aria-label={`Delete ${displayTitle}`}
+                            title="Delete game"
+                            className="p-1 rounded text-neutral-500 hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </section>
           )}
 
           {listRoms.length > 0 && viewMode === 'list' && (
             <section aria-label="Cartridge list">
-              <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] divide-y divide-neutral-200 dark:divide-[#24272E]">
-                {filteredRoms.map((rom) => {
+              <AnimatedList
+                items={filteredRoms.map((rom) => ({
+                  id: rom.id,
+                  title: gameMetaMap[rom.romHash]?.customTitle || cleanNoIntroTitle(rom.title),
+                  rom,
+                }))}
+                width="100%"
+                maxHeight={560}
+                radius={12}
+                gap={8}
+                theme={
+                  typeof document !== 'undefined' &&
+                  !document.documentElement.classList.contains('dark')
+                    ? 'light'
+                    : 'dark'
+                }
+                accentColor="#F97316"
+                animation={performancePreset === 'low-end' ? 'none' : 'slide'}
+                onItemSelect={(entry) => {
+                  const target = (entry as { rom: RomEntry }).rom;
+                  if (target) onLaunchRom(target);
+                }}
+                renderItem={(entry) => {
+                  const rom = (entry as { rom: RomEntry }).rom;
                   const sys = CONSOLE_SYSTEMS[rom.systemId];
                   const meta = gameMetaMap[rom.romHash];
                   const displayTitle = meta?.customTitle || cleanNoIntroTitle(rom.title);
                   const slotCount = saveCountByHash.get(rom.romHash) ?? 0;
                   const totalSeconds = Math.max(rom.playTimeSeconds, meta?.playTimeSeconds ?? 0);
                   return (
-                    <div
-                      key={rom.id}
-                      className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 hover:bg-neutral-50 dark:hover:bg-[#1F2228] transition-colors"
-                    >
+                    <div className="w-full py-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <span className="font-mono text-[11px] font-bold text-[#D4441F] dark:text-[#FF7A52] w-12 shrink-0">
+                        <span className="text-[11px] font-bold text-[#F97316] w-12 shrink-0">
                           {sys.shortName}
                         </span>
                         <span className="font-medium text-sm truncate">{displayTitle}</span>
-                        <span className="hidden md:inline font-mono text-xs text-neutral-500 shrink-0">
+                        <span className="hidden md:inline text-xs text-neutral-500 shrink-0 tabular-nums">
                           {formatDurationCompact(totalSeconds)} · {slotCount} saves
                         </span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        className="flex items-center gap-2 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => onOpenGameDetail(rom)}
-                          className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#F97316] text-xs font-medium cursor-pointer"
                         >
                           Details
                         </button>
                         <TactileButton
                           type="button"
                           onClick={() => onLaunchRom(rom)}
-                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-xs font-semibold cursor-pointer"
                         >
                           <Play className="w-3 h-3 fill-current" />
                           <span>Launch</span>
                         </TactileButton>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlsoDeleteSaves(false);
+                            setDeleteTargetRom(rom);
+                          }}
+                          aria-label={`Delete ${displayTitle}`}
+                          title="Delete game"
+                          className="p-2 rounded-lg border border-neutral-300 dark:border-white/10 text-neutral-500 hover:border-red-500 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                }}
+              />
             </section>
           )}
 
@@ -898,7 +992,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   return (
                     <article
                       key={rom.id}
-                      className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 flex flex-col justify-between gap-4 hover:border-neutral-400 dark:hover:border-[#3E4450] transition-colors"
+                      className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 flex flex-col justify-between gap-4 hover:border-neutral-400 dark:hover:border-[#3E4450] transition-colors"
                     >
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex items-start gap-3.5 min-w-0">
@@ -906,22 +1000,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <img
                               src={meta.customArtworkUrl}
                               alt={`${displayTitle} artwork`}
-                              className="w-12 h-16 rounded-lg object-cover border border-neutral-200 dark:border-[#2B2F36] shrink-0"
+                              className="w-12 h-16 rounded-lg object-cover border border-neutral-200 dark:border-white/10 shrink-0"
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2 text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                            <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
                               <span>
                                 {sys.shortName} · {rom.regionHint} · {formatByteSize(rom.fileSizeBytes)}
                               </span>
                               {meta?.favorite && (
-                                <Heart className="w-3.5 h-3.5 text-[#D4441F] fill-current shrink-0" />
+                                <Heart className="w-3.5 h-3.5 text-[#F97316] fill-current shrink-0" />
                               )}
                             </div>
                             <h3 className="mt-1 font-display text-lg font-bold text-[#141518] dark:text-[#F4F4F5] truncate">
                               {displayTitle}
                             </h3>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-mono text-neutral-500">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-neutral-500">
                               <span>{STATUS_LABEL[meta?.status ?? 'playing']}</span>
                               <span>·</span>
                               {rom.cloudSyncStatus === 'synced' ? (
@@ -951,16 +1045,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onRemoveRom(rom)}
-                          aria-label={`Remove ${displayTitle}`}
-                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                          onClick={() => {
+                            setAlsoDeleteSaves(false);
+                            setDeleteTargetRom(rom);
+                          }}
+                          aria-label={`Delete ${displayTitle}`}
+                          title="Delete game"
+                          className="p-2 rounded-lg border border-neutral-300 dark:border-white/10 text-neutral-500 hover:border-red-500 hover:text-red-500 shrink-0 cursor-pointer"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      <div className="pt-3 border-t border-neutral-200 dark:border-[#24272E] flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-xs font-mono text-neutral-500 tabular-nums">
+                      <div className="pt-3 border-t border-neutral-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-xs text-neutral-500 tabular-nums">
                           {slotCount} {slotCount === 1 ? 'save' : 'saves'} · {formatDurationCompact(totalSeconds)}
                         </span>
                         <div className="flex items-center gap-2">
@@ -969,12 +1067,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               type="button"
                               disabled={isBusy}
                               onClick={() => onSyncRomToCloud(rom)}
-                              className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#7C9A7A] text-xs font-medium cursor-pointer disabled:opacity-60"
+                              className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#22C55E] text-xs font-medium cursor-pointer disabled:opacity-60"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <CloudUpload className="w-3.5 h-3.5 text-[#7C9A7A]" />
+                                <CloudUpload className="w-3.5 h-3.5 text-[#22C55E]" />
                               )}
                               <span>{isBusy ? 'Syncing' : 'Sync'}</span>
                             </button>
@@ -985,7 +1083,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               disabled={isBusy}
                               onClick={() => onDownloadCloudRom(rom)}
                               aria-label={`Download ${displayTitle} for offline play`}
-                              className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-sky-500 text-xs font-medium cursor-pointer disabled:opacity-60"
+                              className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-sky-500 text-xs font-medium cursor-pointer disabled:opacity-60"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -998,14 +1096,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onOpenGameDetail(rom)}
-                            className="px-3 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+                            className="px-3 py-2 min-h-[38px] rounded-lg border border-neutral-300 dark:border-white/10 hover:border-[#F97316] text-xs font-medium cursor-pointer"
                           >
                             Details
                           </button>
                           <TactileButton
                             type="button"
                             onClick={() => onLaunchRom(rom)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg bg-[#141518] dark:bg-[#24272E] hover:bg-[#D4441F] dark:hover:bg-[#D4441F] text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg bg-[#141518] dark:bg-[#24272E] hover:bg-[#F97316] dark:hover:bg-[#F97316] text-[#08090B] text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <span>{rom.cloudSyncStatus === 'cloud-only' ? 'Download & Play' : 'Launch'}</span>
                             <ArrowRight className="w-3.5 h-3.5" />
@@ -1018,6 +1116,56 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {deleteTargetRom && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete game confirmation"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-white/10 bg-[#14161C] p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-lg font-bold text-white">
+              Delete {gameMetaMap[deleteTargetRom.romHash]?.customTitle || cleanNoIntroTitle(deleteTargetRom.title)}?
+            </h2>
+            <p className="text-xs text-neutral-400">
+              Deletes this ROM from your browser cache and Cloud Vault so you immediately free up storage space.
+            </p>
+            <label className="flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={alsoDeleteSaves}
+                onChange={(e) => setAlsoDeleteSaves(e.target.checked)}
+                className="accent-[#F97316]"
+              />
+              <span>Also delete all save slots for this game</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingRom}
+                onClick={() => setDeleteTargetRom(null)}
+                className="px-4 py-2 rounded-lg border border-white/10 text-xs font-medium text-neutral-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingRom}
+                onClick={async () => {
+                  setDeletingRom(true);
+                  await onRemoveRom(deleteTargetRom, alsoDeleteSaves);
+                  setDeletingRom(false);
+                  setDeleteTargetRom(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {deletingRom ? 'Deleting...' : 'Delete Game'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

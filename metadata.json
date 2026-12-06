@@ -1,8 +1,0 @@
-{
-  "name": "RexCart",
-  "description": "High-performance multi-system web ROM emulator and PWA with automatic Supabase cloud saves, cheat engine, and low-end device optimization.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

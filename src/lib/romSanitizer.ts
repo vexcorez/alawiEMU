@@ -78,9 +78,20 @@ const LIBRETRO_SYSTEM_NAMES: Partial<Record<SystemId, string>> = {
   snes: 'Nintendo - Super Nintendo Entertainment System',
   n64: 'Nintendo - Nintendo 64',
   md: 'Sega - Mega Drive - Genesis',
+  sms: 'Sega - Master System - Mark III',
+  gg: 'Sega - Game Gear',
+  segacd: 'Sega - Mega-CD - Sega CD',
+  sega32x: 'Sega - 32X',
+  saturn: 'Sega - Saturn',
   psx: 'Sony - PlayStation',
   psp: 'Sony - PlayStation Portable',
   '3ds': 'Nintendo - Nintendo 3DS',
+  pce: 'NEC - PC Engine - TurboGrafx 16',
+  ngp: 'SNK - Neo Geo Pocket Color',
+  wswan: 'Bandai - WonderSwan Color',
+  a2600: 'Atari - 2600',
+  a7800: 'Atari - 7800',
+  lynx: 'Atari - Lynx',
 };
 
 /**

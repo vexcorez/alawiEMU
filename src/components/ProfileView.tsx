@@ -68,8 +68,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   if (loading) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6" aria-busy="true">
-        <div className="h-44 rounded-xl bg-neutral-200 dark:bg-[#191B1F] animate-pulse" />
-        <div className="h-32 rounded-xl bg-neutral-200 dark:bg-[#191B1F] animate-pulse" />
+        <div className="h-44 rounded-xl bg-neutral-200 dark:bg-[#14161C] animate-pulse" />
+        <div className="h-32 rounded-xl bg-neutral-200 dark:bg-[#14161C] animate-pulse" />
       </div>
     );
   }
@@ -84,7 +84,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('/explore')}
-          className="px-4 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] text-white text-xs font-semibold cursor-pointer"
+          className="px-4 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] text-[#08090B] text-xs font-semibold cursor-pointer"
         >
           Return to Explore
         </button>
@@ -97,9 +97,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8">
       {/* Profile Header */}
-      <RevealBlock className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+      <RevealBlock className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="flex items-start gap-5">
-          <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] overflow-hidden shrink-0">
+          <div className="rounded-xl border border-neutral-200 dark:border-white/10 overflow-hidden shrink-0">
             <DinoSprite
               config={profile.companion}
               mood={profile.currentlyPlaying ? 'playing' : 'welcome'}
@@ -113,7 +113,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
                 {profile.displayName}
               </h1>
-              <span className="font-mono text-xs text-neutral-500">@{profile.username}</span>
+              <span className="text-xs text-neutral-500">@{profile.username}</span>
             </div>
 
             {profile.bio ? (
@@ -126,7 +126,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </p>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-neutral-500 tabular-nums">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500 tabular-nums">
               <span>{profile.followersCount} Followers</span>
               <span aria-hidden="true">·</span>
               <span>{profile.followingCount} Following</span>
@@ -151,9 +151,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <button
             type="button"
             onClick={() => setCardModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] bg-neutral-50 dark:bg-[#111214] hover:border-[#D4441F] text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-white/10 bg-neutral-50 dark:bg-[#101217] hover:border-[#F97316] text-xs font-medium cursor-pointer"
           >
-            <IdCard className="w-3.5 h-3.5 text-[#D4441F] dark:text-[#FF7A52]" />
+            <IdCard className="w-3.5 h-3.5 text-[#F97316] dark:text-[#FB923C]" />
             <span>Trainer Card</span>
           </button>
 
@@ -162,7 +162,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <TactileButton
                 type="button"
                 onClick={() => onNavigate('/companion')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Companion Studio</span>
@@ -170,7 +170,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('/settings')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-[#2B2F36] text-xs font-medium cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg border border-neutral-300 dark:border-white/10 text-xs font-medium cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5" />
                 <span>Edit Profile &amp; Privacy</span>
@@ -182,8 +182,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onClick={handleToggleFollow}
               className={`inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg text-xs font-semibold cursor-pointer ${
                 profile.isFollowing
-                  ? 'border border-neutral-300 dark:border-[#2B2F36] bg-neutral-100 dark:bg-[#24272E] text-[#141518] dark:text-white'
-                  : 'bg-[#D4441F] hover:bg-[#BE3A18] text-white'
+                  ? 'border border-neutral-300 dark:border-white/10 bg-neutral-100 dark:bg-[#24272E] text-[#141518] dark:text-white'
+                  : 'bg-[#F97316] hover:bg-[#EA580C] text-[#08090B]'
               }`}
             >
               {profile.isFollowing ? (
@@ -211,13 +211,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* Live Currently Playing */}
       {profile.currentlyPlaying && (
-        <div className="rounded-xl border border-[#7C9A7A]/50 bg-white dark:bg-[#191B1F] p-4 flex items-center gap-3 text-sm">
-          <Gamepad2 className="w-5 h-5 text-[#7C9A7A] shrink-0" />
+        <div className="rounded-xl border border-[#22C55E]/50 bg-white dark:bg-[#14161C] p-4 flex items-center gap-3 text-sm">
+          <Gamepad2 className="w-5 h-5 text-[#22C55E] shrink-0" />
           <div>
-            <span className="font-mono text-xs text-[#7C9A7A]">Currently Playing</span>
+            <span className="text-xs text-[#22C55E]">Currently Playing</span>
             <div className="font-semibold">
               {profile.currentlyPlaying.title}{' '}
-              <span className="font-mono text-xs text-neutral-500">
+              <span className="text-xs text-neutral-500">
                 ({CONSOLE_SYSTEMS[profile.currentlyPlaying.systemId]?.name})
               </span>
             </div>
@@ -237,10 +237,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ].map((item) => (
             <div
               key={item.label}
-              className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-4"
+              className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-4"
             >
               <dt className="text-xs text-neutral-500">{item.label}</dt>
-              <dd className="mt-1 font-mono text-xl font-bold tabular-nums">{item.value}</dd>
+              <dd className="mt-1 text-xl font-bold tabular-nums">{item.value}</dd>
             </div>
           ))}
         </dl>
@@ -251,7 +251,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <section className="lg:col-span-7 space-y-4">
           <h2 className="font-display text-xl font-bold">Shared Games &amp; Favorites</h2>
           {profile.sharedGames.length === 0 ? (
-            <p className="text-sm text-neutral-500 rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-6">
+            <p className="text-sm text-neutral-500 rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-6">
               No games showcased yet.
             </p>
           ) : (
@@ -259,9 +259,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {profile.sharedGames.map((g) => (
                 <article
                   key={g.romHash}
-                  className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-2"
+                  className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-2"
                 >
-                  <div className="flex items-center justify-between text-xs font-mono text-neutral-500">
+                  <div className="flex items-center justify-between text-xs text-neutral-500">
                     <span>
                       {CONSOLE_SYSTEMS[g.systemId]?.shortName} · {g.status} ·{' '}
                       {formatDurationCompact(g.playTimeSeconds)}
@@ -286,9 +286,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </section>
 
         <section className="lg:col-span-5 space-y-6">
-          <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-4">
+          <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-4">
             <h2 className="font-display text-base font-bold flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-[#D4441F] dark:text-[#FF7A52]" />
+              <Trophy className="w-4 h-4 text-[#F97316] dark:text-[#FB923C]" />
               <span>Recent Achievements</span>
             </h2>
             {profile.recentAchievements.length === 0 ? (
@@ -304,7 +304,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <div className="font-semibold">{def.title}</div>
                         <div className="text-neutral-500 capitalize">{def.rarity}</div>
                       </div>
-                      <span className="font-mono text-[11px] text-neutral-500 shrink-0">
+                      <span className="text-[11px] text-neutral-500 shrink-0">
                         {new Date(rec.unlockedAt).toLocaleDateString()}
                       </span>
                     </li>
@@ -314,7 +314,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
           </div>
 
-          <div className="rounded-xl border border-neutral-200 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-5 space-y-3">
+          <div className="rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-[#14161C] p-5 space-y-3">
             <h2 className="font-display text-base font-bold">Milestones</h2>
             {profile.milestones.length === 0 ? (
               <p className="text-xs text-neutral-500">No personal milestones reached yet.</p>
@@ -326,7 +326,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   return (
                     <li key={m.milestoneId} className="flex items-center justify-between gap-2">
                       <span className="font-medium">{def.title}</span>
-                      <span className="font-mono text-neutral-500">
+                      <span className="text-neutral-500">
                         {new Date(m.reachedAt).toLocaleDateString()}
                       </span>
                     </li>

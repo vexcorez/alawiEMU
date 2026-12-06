@@ -4,27 +4,58 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
-  ChevronUp,
+  ChevronRight,
+  Clock,
   Cloud,
+  CloudUpload,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
+  FastForward,
   Gamepad2,
   HardDrive,
-  Keyboard,
+  History,
+  Layers,
   Loader2,
   Maximize2,
+  Minimize2,
+  Monitor,
+  Move,
+  Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings2,
   Share2,
+  Sliders,
   Sparkles,
   Trash2,
+  Tv,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import { AlawiEMUx } from '@alawiemux/sdk';
+import { readPokemonPartyFromHeap } from '@alawiemux/plugin-soullink';
+import type {
+  EngineError,
+  FastForwardSpeed,
+  PerformanceMode,
+  ShaderId,
+  SystemId as AlawiSystemId,
+  WatermarkMode,
+} from '@alawiemux/types';
+import {
+  TouchPadOverlay,
+  useDeviceTouchDetection,
+  usePlayerInputs,
+  useTouchLayoutState,
+} from '@alawiemux/ui';
+import { USER_CLOUD_ROM_QUOTA_BYTES, type CloudRomTransferProgress } from '../lib/cloudRomChunker';
 import {
   formatByteSize,
   getPerformancePresetConfig,
@@ -36,15 +67,21 @@ import {
 import {
   base64ToUint8Array,
   commitSaveSlot,
+  commitSaveSlotWithStatus,
   deleteSaveSlot,
   detectDeviceLabel,
   getRomBinaryWithCloudFallback,
+  hydrateSavePayload,
   listCheatsForRom,
+  listLocalSaveBackups,
   listSaves,
+  putLocalSaveSlot,
   removeCheatRecord,
   saveCheatRecord,
+  syncSaveSlotToCloud,
   touchRomLastPlayed,
   uint8ArrayToBase64,
+  updateRomSystemId,
   type RomEntry,
 } from '../lib/localDb';
 import { postGameSession } from '../lib/platformApi';
@@ -53,17 +90,26 @@ import {
   type CompanionConfig,
   type CompanionMood,
   type PlatformUser,
+  type SaveSlotBackupRecord,
+  type SoulLinkEncounter,
   type UserAchievementRecord,
 } from '../lib/platformTypes';
 import { detectPokemonRom } from '../lib/pokemonRam';
 import { playCartridgeBootSound } from '../lib/retroAudio';
 import {
+  generateUuid,
   getCurrentSupabaseUser,
   publishSupabaseActivityPost,
   type CloudCheatRecord,
 } from '../lib/supabase';
-import { CONSOLE_SYSTEMS, type CheatFormat } from '../lib/systems';
-import type { CrowdModifierType, PartyRealtimeSession } from '../lib/webrtcParty';
+import { CONSOLE_SYSTEMS, type CheatFormat, type SystemId } from '../lib/systems';
+import type {
+  ControllerPortNumber,
+  CrowdModifierType,
+  PartyMemberPresence,
+  PartyRealtimeSession,
+} from '../lib/webrtcParty';
+import { ControllerTester } from './ControllerTester';
 import { DinoSprite } from './DinoSprite';
 import {
   ChiptuneOscilloscope,
@@ -75,12 +121,19 @@ import {
   type RamCandidate,
 } from './EmulatorAdvancedPanels';
 import { CartridgeInsertFrame, SlideDrawer, TactileButton } from './MotionPrimitives';
+import { AnimatedList, HoldButton } from './reactbits';
 
-type DrawerTab = 'saves' | 'cheats' | 'xray' | 'soullink' | 'party' | 'settings';
+const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
+
+type CommandRailTab = 'saves' | 'couch' | 'soullink' | 'cloud';
+type CanvasPopover = 'video' | 'settings' | 'ports' | 'saves' | 'volume' | null;
+type ToolsModalTab = 'cheats' | 'xray' | null;
 type AspectMode = 'native' | '4:3' | '16:9' | 'stretch';
 
 interface EmulatorStageProps {
   rom: RomEntry;
+  roms?: RomEntry[];
+  syncingRomId?: string | null;
   performancePreset: PerformancePreset;
   currentUser?: PlatformUser | null;
   companionConfig?: CompanionConfig;
@@ -88,6 +141,11 @@ interface EmulatorStageProps {
   initialCheckpointBase64?: string | null;
   onChangePreset: (preset: PerformancePreset) => void;
   onBack: () => void;
+  onNavigate?: (path: string) => void;
+  onTriggerRomUpload?: () => void;
+  onLaunchRom?: (rom: RomEntry) => void;
+  onSyncRomToCloud?: (rom: RomEntry) => void;
+  onDeleteRom?: (rom: RomEntry) => void;
   onRomCached?: () => void;
   onSavesUpdated: () => void;
   onAchievementsUnlocked: (records?: UserAchievementRecord[]) => void;
@@ -100,557 +158,110 @@ interface EmulatorStageProps {
   onCommunityCheatPublished?: () => void;
 }
 
-function buildCoreIframeHtml(params: {
-  romUrl: string;
-  romHash: string;
-  core: string;
-  romName: string;
-  shader: ShaderMode;
-  preset: PerformancePreset;
-  bridgeToken: string;
-  initialSramBase64: string | null;
-}): string {
-  const safeName = params.romName.replace(/[<>"'&]/g, '');
-  const safeCore = params.core.replace(/[^a-zA-Z0-9_-]/g, '');
-  const safeHash = params.romHash.replace(/[^a-fA-F0-9]/g, '');
-  const threads = params.preset === 'crisp' && typeof SharedArrayBuffer !== 'undefined';
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <style>
-    html, body, #game { margin: 0; padding: 0; width: 100%; height: 100%; background: #0C0D0F; overflow: hidden; }
-  </style>
-</head>
-<body>
-  <div id="game"></div>
-  <script>
-    (function () {
-      var BRIDGE_TOKEN = ${JSON.stringify(params.bridgeToken)};
-      var INITIAL_SRAM_B64 = ${JSON.stringify(params.initialSramBase64)};
-      var gameStarted = false;
-      var lastSramChecksum = null;
-      var sramPollTimer = null;
-
-      function postToHost(type, payload) {
-        try {
-          window.parent.postMessage(
-            Object.assign({ type: type, bridgeToken: BRIDGE_TOKEN }, payload || {}),
-            '*'
-          );
-        } catch (e) {}
-      }
-
-      function decodeB64(b64) {
-        var bin = atob(b64);
-        var out = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-        return out;
-      }
-
-      function encodeB64(bytes) {
-        if (!bytes || !bytes.length) return '';
-        var chunkSize = 0x8000;
-        var parts = [];
-        for (var i = 0; i < bytes.length; i += chunkSize) {
-          var slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-          var str = '';
-          for (var j = 0; j < slice.length; j++) str += String.fromCharCode(slice[j]);
-          parts.push(str);
-        }
-        return btoa(parts.join(''));
-      }
-
-      function fastChecksum(bytes) {
-        if (!bytes || !bytes.length) return '0:0';
-        var h1 = 0xdeadbeef ^ bytes.length;
-        var h2 = 0x41c6ce57 ^ bytes.length;
-        var step = bytes.length > 65536 ? Math.floor(bytes.length / 16384) : 1;
-        for (var i = 0; i < bytes.length; i += step) {
-          var ch = bytes[i];
-          h1 = Math.imul(h1 ^ ch, 2654435761);
-          h2 = Math.imul(h2 ^ ch, 1597334677);
-        }
-        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-        return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0') + ':' + bytes.length;
-      }
-
-      function hasMeaningfulBytes(bytes) {
-        if (!bytes || bytes.length < 16) return false;
-        var first = bytes[0];
-        if (first !== 0 && first !== 255) return true;
-        for (var i = 1; i < bytes.length; i++) {
-          if (bytes[i] !== first) return true;
-        }
-        return false;
-      }
-
-      function getGM() {
-        return window.EJS_emulator && window.EJS_emulator.gameManager
-          ? window.EJS_emulator.gameManager
-          : null;
-      }
-
-      function readSramBytes(forceFlush) {
-        var gm = getGM();
-        if (!gm || !gm.getSaveFile) return null;
-        try {
-          var raw = gm.getSaveFile(forceFlush !== false);
-          if (!raw) return null;
-          return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-        } catch (e) {
-          return null;
-        }
-      }
-
-      function emitSramIfChanged(rawBytes, forceEmit, reason) {
-        if (!rawBytes || !rawBytes.length) return false;
-        var bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
-        if (!hasMeaningfulBytes(bytes)) return false;
-        var sum = fastChecksum(bytes);
-        if (!forceEmit && sum === lastSramChecksum) return false;
-        lastSramChecksum = sum;
-        postToHost('alawi:sram-captured', {
-          payloadBase64: encodeB64(bytes),
-          byteSize: bytes.byteLength,
-          reason: reason || 'auto'
-        });
-        return true;
-      }
-
-      function injectSramBytes(bytes, shouldRestart) {
-        var gm = getGM();
-        if (!gm || !gm.FS || !gm.getSaveFilePath) return false;
-        try {
-          var savePath = gm.getSaveFilePath();
-          if (!savePath) return false;
-          var slashIdx = savePath.lastIndexOf('/');
-          if (slashIdx > 0) {
-            var dir = savePath.slice(0, slashIdx);
-            try { gm.FS.mkdirTree(dir); } catch (e) {}
-          }
-          try {
-            if (gm.FS.analyzePath(savePath).exists) gm.FS.unlink(savePath);
-          } catch (e) {}
-          gm.FS.writeFile(savePath, bytes);
-          if (typeof gm.loadSaveFiles === 'function') {
-            gm.loadSaveFiles();
-          }
-          try { gm.FS.syncfs(false, function () {}); } catch (e) {}
-          lastSramChecksum = fastChecksum(bytes);
-          if (shouldRestart && typeof gm.restart === 'function') {
-            gm.restart();
-          }
-          return true;
-        } catch (e) {
-          return false;
-        }
-      }
-
-      async function captureThumbnailDataUrl() {
-        try {
-          var canvas = document.querySelector('#game canvas') || document.querySelector('canvas');
-          if (canvas && canvas.width > 0 && canvas.height > 0) {
-            var thumb = document.createElement('canvas');
-            var targetW = 192;
-            var targetH = Math.max(96, Math.round((canvas.height / canvas.width) * targetW));
-            thumb.width = targetW;
-            thumb.height = targetH;
-            var ctx = thumb.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(canvas, 0, 0, targetW, targetH);
-              var url = thumb.toDataURL('image/jpeg', 0.72);
-              if (url && url.length > 64) return url;
-            }
-          }
-        } catch (e) {}
-
-        var gm = getGM();
-        if (gm && typeof gm.screenshot === 'function') {
-          try {
-            var pngBytes = await Promise.race([
-              gm.screenshot(),
-              new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 700); })
-            ]);
-            if (pngBytes && pngBytes.length) {
-              return 'data:image/png;base64,' + encodeB64(new Uint8Array(pngBytes));
-            }
-          } catch (e) {}
-        }
-        return undefined;
-      }
-
-      async function captureStateAndThumb() {
-        var gm = getGM();
-        if (!gm || typeof gm.getState !== 'function') {
-          throw new Error('Emulator is still booting. Wait a moment and try again.');
-        }
-        var raw = await Promise.resolve(gm.getState());
-        var bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-        if (!bytes || bytes.byteLength === 0) {
-          throw new Error('Could not capture save state from emulator core.');
-        }
-        var thumb = await captureThumbnailDataUrl();
-        return {
-          payloadBase64: encodeB64(bytes),
-          byteSize: bytes.byteLength,
-          thumbnailDataUrl: thumb
-        };
-      }
-
-      window.EJS_player = '#game';
-      window.EJS_core = ${JSON.stringify(safeCore)};
-      window.EJS_gameName = ${JSON.stringify(safeName)};
-      window.EJS_gameID = ${JSON.stringify(safeHash)};
-      window.EJS_gameUrl = ${JSON.stringify(params.romUrl)};
-      window.EJS_color = '#D4441F';
-      window.EJS_startOnLoaded = true;
-      window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
-      window.EJS_threads = ${threads ? 'true' : 'false'};
-      window.EJS_defaultOptions = {
-        'shader': ${JSON.stringify(params.shader === 'crt' ? 'crt-easymode.glslp' : 'disabled')}
-      };
-
-      var bootSramApplied = false;
-      window.EJS_onGameStart = function () {
-        gameStarted = true;
-
-        // Auto-inject saved in-game battery file (SRAM) from Cloud Save Vault / IndexedDB once on boot
-        if (INITIAL_SRAM_B64 && !bootSramApplied) {
-          bootSramApplied = true;
-          try {
-            var restored = injectSramBytes(decodeB64(INITIAL_SRAM_B64), true);
-            if (restored) {
-              postToHost('alawi:sram-restored', {});
-            }
-          } catch (e) {}
-        }
-
-        // Hook EmulatorJS native saveSaveFiles event for instant in-game save detection
-        try {
-          if (window.EJS_emulator && typeof window.EJS_emulator.on === 'function') {
-            window.EJS_emulator.on('saveSaveFiles', function (data) {
-              emitSramIfChanged(data, false, 'in-game');
-            });
-          }
-        } catch (e) {}
-
-        // Poll SRAM every 6 seconds to catch in-game saves automatically without user clicks
-        if (sramPollTimer) clearInterval(sramPollTimer);
-        sramPollTimer = setInterval(function () {
-          if (!gameStarted) return;
-          var sram = readSramBytes(true);
-          if (sram) emitSramIfChanged(sram, false, 'in-game');
-        }, 6000);
-
-        postToHost('alawi:core-ready', {});
-      };
-
-      // Also mirror saves triggered from EmulatorJS's own built-in toolbar straight into Cloud Save Vault
-      window.EJS_onSaveState = function (evt) {
-        try {
-          var stateRaw = evt && evt.state ? evt.state : evt;
-          if (!stateRaw) return;
-          var bytes = stateRaw instanceof Uint8Array ? stateRaw : new Uint8Array(stateRaw);
-          if (!bytes.byteLength) return;
-          var thumbUrl = undefined;
-          if (evt && evt.screenshot) {
-            var shotBytes = evt.screenshot instanceof Uint8Array ? evt.screenshot : new Uint8Array(evt.screenshot);
-            if (shotBytes.byteLength) {
-              thumbUrl = 'data:image/png;base64,' + encodeB64(shotBytes);
-            }
-          }
-          postToHost('alawi:toolbar-state-saved', {
-            payloadBase64: encodeB64(bytes),
-            byteSize: bytes.byteLength,
-            thumbnailDataUrl: thumbUrl
-          });
-        } catch (e) {}
-      };
-
-      window.EJS_onSaveSave = function () {
-        var sram = readSramBytes(false);
-        if (sram) emitSramIfChanged(sram, true, 'in-game');
-      };
-
-      window.addEventListener('pagehide', function () {
-        if (!gameStarted) return;
-        var sram = readSramBytes(true);
-        if (sram) emitSramIfChanged(sram, false, 'exit');
-      });
-
-      document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden' && gameStarted) {
-          var sram = readSramBytes(true);
-          if (sram) emitSramIfChanged(sram, false, 'background');
-        }
-      });
-
-      window.addEventListener('message', async function (event) {
-        var msg = event && event.data;
-        if (!msg || msg.bridgeToken !== BRIDGE_TOKEN) return;
-
-        if (msg.type === 'alawi:cmd-save-state') {
-          try {
-            var stateResult = await captureStateAndThumb();
-            var sramBytes = readSramBytes(true);
-            var sramB64 = null;
-            var sramSize = 0;
-            if (sramBytes && hasMeaningfulBytes(sramBytes)) {
-              lastSramChecksum = fastChecksum(sramBytes);
-              sramB64 = encodeB64(sramBytes);
-              sramSize = sramBytes.byteLength;
-            }
-            postToHost('alawi:state-captured', {
-              requestId: msg.requestId,
-              slotNumber: msg.slotNumber,
-              slotLabel: msg.slotLabel,
-              saveType: msg.saveType || 'state',
-              payloadBase64: stateResult.payloadBase64,
-              byteSize: stateResult.byteSize,
-              thumbnailDataUrl: stateResult.thumbnailDataUrl,
-              sramBase64: sramB64,
-              sramByteSize: sramSize
-            });
-          } catch (err) {
-            postToHost('alawi:cmd-error', {
-              requestId: msg.requestId,
-              error: (err && err.message) ? err.message : 'Could not capture save state.'
-            });
-          }
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-sync-sram') {
-          var sramNow = readSramBytes(true);
-          if (sramNow && hasMeaningfulBytes(sramNow)) {
-            lastSramChecksum = fastChecksum(sramNow);
-            postToHost('alawi:sram-manual-result', {
-              requestId: msg.requestId,
-              ok: true,
-              payloadBase64: encodeB64(sramNow),
-              byteSize: sramNow.byteLength
-            });
-          } else {
-            postToHost('alawi:sram-manual-result', {
-              requestId: msg.requestId,
-              ok: false,
-              error: 'No in-game battery save written yet. Save inside the game menu first, or use Save State.'
-            });
-          }
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-flush-exit') {
-          var exitSram = readSramBytes(true);
-          var exitSramB64 = null;
-          var exitSramSize = 0;
-          if (exitSram && hasMeaningfulBytes(exitSram)) {
-            lastSramChecksum = fastChecksum(exitSram);
-            exitSramB64 = encodeB64(exitSram);
-            exitSramSize = exitSram.byteLength;
-          }
-          var autoState = null;
-          if (gameStarted) {
-            try {
-              autoState = await captureStateAndThumb();
-            } catch (e) {}
-          }
-          postToHost('alawi:exit-flushed', {
-            requestId: msg.requestId,
-            sramBase64: exitSramB64,
-            sramByteSize: exitSramSize,
-            stateBase64: autoState ? autoState.payloadBase64 : null,
-            stateByteSize: autoState ? autoState.byteSize : 0,
-            thumbnailDataUrl: autoState ? autoState.thumbnailDataUrl : undefined
-          });
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-load-state') {
-          try {
-            var gm = getGM();
-            if (!gm || typeof gm.loadState !== 'function') {
-              throw new Error('Wait for the game to finish booting before loading a state.');
-            }
-            var bytes = decodeB64(msg.payloadBase64);
-            gm.loadState(bytes);
-            postToHost('alawi:load-complete', {
-              requestId: msg.requestId,
-              ok: true,
-              label: msg.label || 'Save State'
-            });
-          } catch (err) {
-            postToHost('alawi:cmd-error', {
-              requestId: msg.requestId,
-              error: (err && err.message) ? err.message : 'Could not load save state.'
-            });
-          }
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-load-sram') {
-          try {
-            var sramBytesToLoad = decodeB64(msg.payloadBase64);
-            var ok = injectSramBytes(sramBytesToLoad, true);
-            if (!ok) {
-              throw new Error('Wait for the game to finish booting before loading an in-game save.');
-            }
-            postToHost('alawi:load-complete', {
-              requestId: msg.requestId,
-              ok: true,
-              label: msg.label || 'In-Game Save'
-            });
-          } catch (err) {
-            postToHost('alawi:cmd-error', {
-              requestId: msg.requestId,
-              error: (err && err.message) ? err.message : 'Could not load in-game save.'
-            });
-          }
-          return;
-        }
-
-        // --- V2 Bridge: HEAPU8 RAM X-Ray Scanner, Live Poke & Freeze ---
-        if (msg.type === 'alawi:cmd-ram-scan') {
-          try {
-            var gmScan = getGM();
-            var heap = gmScan && gmScan.Module && gmScan.Module.HEAPU8 ? gmScan.Module.HEAPU8 : null;
-            if (!heap || !heap.length) {
-              postToHost('alawi:ram-scan-result', { addresses: [], totalMatches: 0, heapLength: 0 });
-              return;
-            }
-            var width = msg.byteWidth === 2 ? 2 : 1;
-            var targetVal = Number(msg.value) || 0;
-            var mode = msg.mode || 'exact';
-            var prev = Array.isArray(msg.prevCandidates) ? msg.prevCandidates : [];
-            var readAt = function (addr) {
-              return width === 2 ? (heap[addr] | (heap[addr + 1] << 8)) : heap[addr];
-            };
-            var matches = [];
-            var total = 0;
-            if (prev.length > 0 && !msg.reset) {
-              for (var pIdx = 0; pIdx < prev.length; pIdx++) {
-                var item = prev[pIdx];
-                if (!item || item.addr < 0 || item.addr + width > heap.length) continue;
-                var curV = readAt(item.addr);
-                var okMatch = false;
-                if (mode === 'exact') okMatch = curV === targetVal;
-                else if (mode === 'decreased') okMatch = targetVal > 0 ? (item.value - curV === targetVal) : (curV < item.value);
-                else if (mode === 'increased') okMatch = targetVal > 0 ? (curV - item.value === targetVal) : (curV > item.value);
-                if (okMatch) {
-                  total++;
-                  if (matches.length < 4000) matches.push({ addr: item.addr, value: curV });
-                }
-              }
-            } else {
-              var scanLimit = Math.min(heap.length - width, 2 * 1024 * 1024);
-              for (var a = 0; a < scanLimit; a += width) {
-                var v = readAt(a);
-                if (v === targetVal) {
-                  total++;
-                  if (matches.length < 4000) matches.push({ addr: a, value: v });
-                }
-              }
-            }
-            postToHost('alawi:ram-scan-result', {
-              addresses: matches,
-              totalMatches: total,
-              heapLength: heap.length
-            });
-          } catch (e) {
-            postToHost('alawi:ram-scan-result', { addresses: [], totalMatches: 0, heapLength: 0 });
-          }
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-ram-write') {
-          try {
-            var gmW = getGM();
-            var heapW = gmW && gmW.Module && gmW.Module.HEAPU8 ? gmW.Module.HEAPU8 : null;
-            if (heapW && typeof msg.addr === 'number' && msg.addr >= 0 && msg.addr + 1 < heapW.length) {
-              var wVal = Number(msg.value) || 0;
-              heapW[msg.addr] = wVal & 0xff;
-              if (msg.byteWidth === 2) {
-                heapW[msg.addr + 1] = (wVal >>> 8) & 0xff;
-              }
-            }
-          } catch (e) {}
-          return;
-        }
-
-        if (msg.type === 'alawi:cmd-ram-freeze') {
-          window.__alawiFrozen = Array.isArray(msg.frozen) ? msg.frozen : [];
-          if (!window.__alawiFreezeTimer && window.__alawiFrozen.length > 0) {
-            window.__alawiFreezeTimer = setInterval(function () {
-              var list = window.__alawiFrozen || [];
-              if (!list.length) return;
-              var gmF = getGM();
-              var heapF = gmF && gmF.Module && gmF.Module.HEAPU8 ? gmF.Module.HEAPU8 : null;
-              if (!heapF) return;
-              for (var fi = 0; fi < list.length; fi++) {
-                var f = list[fi];
-                if (f.addr >= 0 && f.addr + 1 < heapF.length) {
-                  heapF[f.addr] = f.value & 0xff;
-                  if (f.byteWidth === 2) heapF[f.addr + 1] = (f.value >>> 8) & 0xff;
-                }
-              }
-            }, 100);
-          }
-          return;
-        }
-
-        // --- V2 Bridge: Pokémon Live Party RAM Reader (Gen 1-5) ---
-        if (msg.type === 'alawi:cmd-read-pokemon') {
-          try {
-            var gmP = getGM();
-            var heapP = gmP && gmP.Module && gmP.Module.HEAPU8 ? gmP.Module.HEAPU8 : null;
-            if (!heapP) return;
-            var stride = Number(msg.stride) || 100;
-            var offsets = Array.isArray(msg.structOffsets) ? msg.structOffsets : [];
-            var partyOut = [];
-            for (var oi = 0; oi < offsets.length && partyOut.length === 0; oi++) {
-              var base = offsets[oi];
-              if (base <= 0 || base + stride * 6 >= heapP.length) continue;
-              var temp = [];
-              for (var slot = 0; slot < 6; slot++) {
-                var off = base + slot * stride;
-                var sp = heapP[off] | (heapP[off + 1] << 8);
-                var lv = stride === 100 ? heapP[off + 84] : heapP[off + 33];
-                var hp = stride === 100 ? (heapP[off + 86] | (heapP[off + 87] << 8)) : (heapP[off + 1] << 8) | heapP[off + 2];
-                var mhp = stride === 100 ? (heapP[off + 88] | (heapP[off + 89] << 8)) : (heapP[off + 34] << 8) | heapP[off + 35];
-                if (sp > 0 && sp <= 721 && lv > 0 && lv <= 100 && mhp > 0 && mhp <= 999 && hp <= mhp) {
-                  temp.push({ speciesId: sp, level: lv, hp: hp, maxHp: mhp });
-                }
-              }
-              if (temp.length > 0) partyOut = temp;
-            }
-            postToHost('alawi:pokemon-party', { party: partyOut });
-          } catch (e) {}
-          return;
-        }
-
-        // --- V2 Bridge: WebRTC Player 2 Controller Input ---
-        if (msg.type === 'alawi:cmd-p2-input') {
-          try {
-            var gm2 = getGM();
-            if (gm2 && typeof gm2.simulateInput === 'function') {
-              gm2.simulateInput(1, Number(msg.keyIndex) || 0, msg.pressed ? 1 : 0);
-            }
-          } catch (e) {}
-        }
-      });
-    })();
-  </script>
-  <script src="https://cdn.emulatorjs.org/stable/data/loader.js"></script>
-</body>
-</html>`;
+function mapPresetToAlawiMode(preset: PerformancePreset): PerformanceMode {
+  if (preset === 'low-end') return 'low-end';
+  if (preset === 'crisp') return 'high';
+  return 'auto';
 }
+
+function mapShaderToAlawi(shader: ShaderMode): ShaderId {
+  if (shader === 'crt') return 'crt-aperture';
+  if (shader === 'lcd') return 'lcd-grid';
+  return 'sharp-integer';
+}
+
+function fastChecksum(bytes: Uint8Array): string {
+  if (!bytes.length) return '0:0';
+  let h1 = 0xdeadbeef ^ bytes.length;
+  let h2 = 0x41c6ce57 ^ bytes.length;
+  const step = bytes.length > 65536 ? Math.floor(bytes.length / 16384) : 1;
+  for (let i = 0; i < bytes.length; i += step) {
+    const ch = bytes[i] ?? 0;
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}:${bytes.length}`;
+}
+
+function hasMeaningfulBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 16) return false;
+  const first = bytes[0];
+  if (first !== 0 && first !== 255) return true;
+  for (let i = 1; i < bytes.length; i += 1) {
+    if (bytes[i] !== first) return true;
+  }
+  return false;
+}
+
+function parseAspectNumeric(aspectMode: AspectMode, nativeW: number, nativeH: number): number | null {
+  if (aspectMode === 'stretch') return null;
+  if (aspectMode === '16:9') return 16 / 9;
+  if (aspectMode === '4:3') return 4 / 3;
+  return nativeH > 0 ? nativeW / nativeH : 4 / 3;
+}
+
+const SessionTimer: React.FC<{ startMs: number }> = React.memo(({ startMs }) => {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [startMs]);
+  const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+  const secs = String(elapsedSec % 60).padStart(2, '0');
+  return (
+    <span className="text-[11px] text-[#71717A] tabular-nums shrink-0">
+      {mins}:{secs}
+    </span>
+  );
+});
+
+const RemoteStreamPipCard: React.FC<{
+  streamerId: string;
+  label: string;
+  stream: MediaStream;
+  onStopWatching: (id: string) => void;
+}> = ({ streamerId, label, stream, onStopWatching }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+  }, [stream]);
+
+  return (
+    <div className="liquid-glass rounded-xl overflow-hidden w-52 sm:w-60 shadow-2xl">
+      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[var(--border-hairline)]">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#F4F4F5] truncate">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+          <span className="truncate">{label}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onStopWatching(streamerId)}
+          aria-label={`Stop watching ${label}`}
+          className="text-[#A1A1AA] hover:text-white cursor-pointer p-0.5"
+        >
+          <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+        </button>
+      </div>
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={false}
+        className="w-full aspect-video object-contain bg-black"
+      />
+    </div>
+  );
+};
 
 export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   rom,
+  roms = [],
+  syncingRomId = null,
   performancePreset,
   currentUser = null,
   companionConfig = DEFAULT_COMPANION_CONFIG,
@@ -658,6 +269,11 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   initialCheckpointBase64 = null,
   onChangePreset,
   onBack,
+  onNavigate,
+  onTriggerRomUpload,
+  onLaunchRom,
+  onSyncRomToCloud,
+  onDeleteRom,
   onRomCached,
   onSavesUpdated,
   onAchievementsUnlocked,
@@ -676,22 +292,59 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     [rom.title, rom.systemId]
   );
 
+  const engine = useMemo(
+    () =>
+      new AlawiEMUx({
+        initialShader: mapShaderToAlawi(perfConfig.recommendedShader),
+        performanceMode: mapPresetToAlawiMode(performancePreset),
+        watermark: 'boot-only',
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  // Canvas & Spatial HUD State
   const [shader, setShader] = useState<ShaderMode>(perfConfig.recommendedShader);
   const [aspectMode, setAspectMode] = useState<AspectMode>('native');
-  const [immersiveMode, setImmersiveMode] = useState(false);
-  const [activeTab, setActiveTab] = useState<DrawerTab>(
-    initialPartyCode ? 'party' : pokemonProfile.isPokemon ? 'soullink' : 'saves'
+  const [resolutionScale, setResolutionScale] = useState<1 | 2>(1);
+  const [watermarkMode, setWatermarkMode] = useState<WatermarkMode>('boot-only');
+  const [activePort, setActivePort] = useState<ControllerPortNumber>(1);
+  const [showCanvasHud, setShowCanvasHud] = useState(true);
+  const [openPopover, setOpenPopover] = useState<CanvasPopover>(null);
+  const [toolsModal, setToolsModal] = useState<ToolsModalTab>(null);
+
+  // Command Rail State
+  const [railOpen, setRailOpen] = useState(true);
+  const [activeRailTab, setActiveRailTab] = useState<CommandRailTab>(
+    initialPartyCode ? 'couch' : 'saves'
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  // Fullscreen & Viewport State
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const [mobileHudVisible, setMobileHudVisible] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [connectedGamepad, setConnectedGamepad] = useState<string | null>(null);
-  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [sessionStartMs, setSessionStartMs] = useState<number>(() => Date.now());
+  const [isPaused, setIsPaused] = useState(false);
+  const [fastForwardSpeed, setFastForwardSpeed] = useState<FastForwardSpeed>(1);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(0.85);
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  );
+  const [viewportBox, setViewportBox] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
 
-  // Mechanical Boot Theatre
+  // Boot & Transfer State
   const [bootTheatreVisible, setBootTheatreVisible] = useState(true);
+  const [chunkProgress, setChunkProgress] = useState<CloudRomTransferProgress | null>(null);
+  const [loadingSaves, setLoadingSaves] = useState(true);
 
-  // Toggleable In-Player Rex PIP + Mood Engine (idle sleep, Quick Load spam sweat, celebrate)
-  const [rexPipVisible, setRexPipVisible] = useState(true);
+  // Rex PIP State
+  const [rexPipVisible, setRexPipVisible] = useState(false);
   const [rexPipMood, setRexPipMood] = useState<CompanionMood>('playing');
   const [rexPipNote, setRexPipNote] = useState<string | null>(null);
   const quickLoadTimestampsRef = useRef<number[]>([]);
@@ -704,17 +357,28 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const [ramHeapLength, setRamHeapLength] = useState(0);
   const [ramScanning, setRamScanning] = useState(false);
   const [frozenRam, setFrozenRam] = useState<FrozenRamEntry[]>([]);
+  const frozenRamRef = useRef<FrozenRamEntry[]>([]);
+  frozenRamRef.current = frozenRam;
 
-  // Soul Link & Party Co-Op State
+  // Soul Link & Multi-Stream Couch Play State
   const [liveParty, setLiveParty] = useState<LivePartyMon[]>([]);
-  const [partnerParty] = useState<LivePartyMon[]>([]);
+  const [ramStatus, setRamStatus] = useState<'reading' | 'waiting' | 'unsupported'>('waiting');
+  const [partnerParty, setPartnerParty] = useState<LivePartyMon[]>([]);
   const [activePartyCode, setActivePartyCode] = useState<string>(initialPartyCode || '');
   const [allowCrowdInterference, setAllowCrowdInterference] = useState(true);
   const [activeCrowdEffect, setActiveCrowdEffect] = useState<CrowdModifierType | null>(null);
   const [faintBanner, setFaintBanner] = useState<string | null>(null);
+  const [syncedSoulLinkEncounters, setSyncedSoulLinkEncounters] = useState<
+    SoulLinkEncounter[] | undefined
+  >(undefined);
+  const [showPortTester, setShowPortTester] = useState(false);
+  const [watchedStreams, setWatchedStreams] = useState<Map<string, MediaStream>>(new Map());
+  const [partyMembers, setPartyMembers] = useState<PartyMemberPresence[]>([]);
   const partySessionRef = useRef<PartyRealtimeSession | null>(null);
   const checkpointAppliedRef = useRef(false);
+  const prevPartyRef = useRef<LivePartyMon[]>([]);
 
+  // Saves & Cheats State
   const [coreReady, setCoreReady] = useState(false);
   const [savingNow, setSavingNow] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
@@ -725,6 +389,18 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const [showManualUpload, setShowManualUpload] = useState(false);
 
   const [saves, setSaves] = useState<SaveSlotRecord[]>([]);
+  const [backups, setBackups] = useState<SaveSlotBackupRecord[]>([]);
+  const [syncingSlotId, setSyncingSlotId] = useState<string | null>(null);
+  const [syncingAllSaves, setSyncingAllSaves] = useState(false);
+  const [saveGroupsOpen, setSaveGroupsOpen] = useState<{
+    states: boolean;
+    sram: boolean;
+    auto: boolean;
+  }>({
+    states: true,
+    sram: true,
+    auto: false,
+  });
   const [slotLabelInput, setSlotLabelInput] = useState('');
   const [cheats, setCheats] = useState<CloudCheatRecord[]>([]);
   const [newCheatName, setNewCheatName] = useState('');
@@ -733,14 +409,17 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const [cheatError, setCheatError] = useState<string | null>(null);
   const [submittingCheat, setSubmittingCheat] = useState(false);
 
-  const [wasmIframeSrcDoc, setWasmIframeSrcDoc] = useState<string | null>(null);
-  const [wasmError, setWasmError] = useState<string | null>(null);
-  const [bootMessage, setBootMessage] = useState<string>('Booting cartridge runtime...');
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [bootMessage, setBootMessage] = useState<string>('Booting alawiEMU runtime...');
+  const [bootNonce, setBootNonce] = useState(0);
 
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const viewportAreaRef = useRef<HTMLDivElement | null>(null);
+  const demoCanvasSlotRef = useRef<HTMLDivElement | null>(null);
+  const libretroHostRef = useRef<HTMLDivElement | null>(null);
   const saveFileInputRef = useRef<HTMLInputElement | null>(null);
-  const unloggedSecondsRef = useRef(0);
+  const lastSessionFlushRef = useRef<number>(Date.now());
+  const lastSramChecksumRef = useRef<string | null>(null);
   const romRef = useRef(rom);
   romRef.current = rom;
 
@@ -748,11 +427,21 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   onRomCachedRef.current = onRomCached;
   const onSavesUpdatedRef = useRef(onSavesUpdated);
   onSavesUpdatedRef.current = onSavesUpdated;
+  const onAchievementsUnlockedRef = useRef(onAchievementsUnlocked);
+  onAchievementsUnlockedRef.current = onAchievementsUnlocked;
+  const onGamepadDetectedRef = useRef(onGamepadDetected);
+  onGamepadDetectedRef.current = onGamepadDetected;
+  const onCheatsCountChangeRef = useRef(onCheatsCountChange);
+  onCheatsCountChangeRef.current = onCheatsCountChange;
 
-  const bridgeTokenRef = useRef<string>(
-    `alawi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  );
-  const exitResolverRef = useRef<(() => void) | null>(null);
+  const isTouchDevice = useDeviceTouchDetection();
+  const flashStatus = useCallback((msg: string) => {
+    setStatusMessage(msg);
+    window.setTimeout(() => {
+      setStatusMessage((prev) => (prev === msg ? null : prev));
+    }, 3400);
+  }, []);
+  const touchState = useTouchLayoutState(flashStatus);
 
   const activeCheatCount = useMemo(() => cheats.filter((c) => c.enabled).length, [cheats]);
 
@@ -764,15 +453,119 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     [saves]
   );
 
-  // Mechanical Boot Theatre chime + CRT warm-up on cartridge mount
+  const cloudQuotaBytesUsed = useMemo(
+    () =>
+      roms
+        .filter((r) => r.cloudSyncStatus === 'synced' || r.cloudSyncStatus === 'cloud-only')
+        .reduce((sum, r) => sum + (r.fileSizeBytes || 0), 0),
+    [roms]
+  );
+
+  const refreshVault = useCallback(async () => {
+    setLoadingSaves(true);
+    try {
+      const [loadedSaves, loadedBackups, loadedCheats] = await Promise.all([
+        listSaves(rom.romHash),
+        listLocalSaveBackups(rom.romHash),
+        listCheatsForRom(rom.romHash),
+      ]);
+      setSaves(loadedSaves);
+      setBackups(loadedBackups);
+      setCheats(loadedCheats);
+    } finally {
+      setLoadingSaves(false);
+    }
+  }, [rom.romHash]);
+
+  useEffect(() => {
+    void refreshVault();
+  }, [refreshVault, currentUser?.id]);
+
+  const handleQuickSaveRef = useRef<(useCustomName?: boolean) => void>(() => {});
+  const handleLoadSlotRef = useRef<(slot: SaveSlotRecord) => void>(() => {});
+
+  const inputs = usePlayerInputs(
+    engine,
+    (sys.alawiCoreSystemId ?? null) as AlawiSystemId | null,
+    {
+      onToggleMenu: () => setMobileDrawerOpen((v) => !v),
+      onQuickSave: () => handleQuickSaveRef.current(false),
+      onQuickLoad: () => {
+        if (latestLoadableState) handleLoadSlotRef.current(latestLoadableState);
+      },
+      menuOpen: mobileDrawerOpen || toolsModal !== null,
+    }
+  );
+
+  const gamepadNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (inputs.gamepadConnected && !gamepadNotifiedRef.current) {
+      gamepadNotifiedRef.current = true;
+      onGamepadDetectedRef.current();
+    }
+  }, [inputs.gamepadConnected]);
+
+  useEffect(() => {
+    if (activeCheatCount > 0) {
+      onCheatsCountChangeRef.current(activeCheatCount);
+    }
+  }, [activeCheatCount]);
+
+  // Orientation & ResizeObserver
+  useEffect(() => {
+    const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
+    window.addEventListener('resize', onResize);
+    const el = viewportAreaRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('resize', onResize);
+    }
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      setViewportBox({ width: Math.floor(width), height: Math.floor(height) });
+      engine.resizeViewport(Math.floor(width), Math.floor(height));
+    });
+    ro.observe(el);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ro.disconnect();
+    };
+  }, [engine]);
+
+  // Auto-hide mobile floating HUD in landscape
+  useEffect(() => {
+    if (isPortrait || mobileDrawerOpen || !coreReady) {
+      setMobileHudVisible(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setMobileHudVisible(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [isPortrait, mobileDrawerOpen, coreReady, mobileHudVisible]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement ?? doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  // Boot Theatre chime
   useEffect(() => {
     setBootTheatreVisible(true);
     playCartridgeBootSound();
-    const timer = window.setTimeout(() => setBootTheatreVisible(false), 780);
+    const timer = window.setTimeout(() => setBootTheatreVisible(false), 750);
     return () => window.clearTimeout(timer);
   }, [rom.id]);
 
-  // Track idle state for Rex PIP (switches to sleeping after 10 minutes of inactivity)
+  // Idle check for Rex PIP
   useEffect(() => {
     const bump = () => {
       lastActivityRef.current = Date.now();
@@ -783,7 +576,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     const idleCheck = window.setInterval(() => {
       if (Date.now() - lastActivityRef.current > 10 * 60 * 1000) {
         setRexPipMood('sleeping');
-        setRexPipNote('Zzz... cartridge standing by.');
+        setRexPipNote('Standing by.');
       }
     }, 30000);
     return () => {
@@ -793,266 +586,255 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     };
   }, []);
 
+  const emitSramIfChanged = useCallback(
+    async (bytes: Uint8Array, forceEmit: boolean, reason: string) => {
+      if (!bytes.length || !hasMeaningfulBytes(bytes)) return false;
+      const sum = fastChecksum(bytes);
+      if (!forceEmit && sum === lastSramChecksumRef.current) return false;
+      lastSramChecksumRef.current = sum;
+      try {
+        const saved = await commitSaveSlot({
+          rom: romRef.current,
+          slotNumber: 0,
+          slotLabel: 'In-Game Save',
+          saveType: 'sram',
+          payloadBase64: uint8ArrayToBase64(bytes),
+          byteSize: bytes.byteLength,
+          skipIfUnchanged: true,
+        });
+        setLastAutoSyncAt(
+          new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        );
+        await refreshVault();
+        onSavesUpdatedRef.current();
+        if (reason === 'in-game') {
+          flashStatus(
+            saved.syncStatus === 'synced'
+              ? 'In-game save synced to Cloud Save Vault.'
+              : 'In-game save stored locally.'
+          );
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [flashStatus, refreshVault]
+  );
+
+  // Sync live shader, performance preset, watermark, volume, and cheats without rebooting ROM
   useEffect(() => {
-    onCheatsCountChange(activeCheatCount);
-  }, [activeCheatCount, onCheatsCountChange]);
-
-  const flashStatus = useCallback((msg: string) => {
-    setStatusMessage(msg);
-    window.setTimeout(() => {
-      setStatusMessage((prev) => (prev === msg ? null : prev));
-    }, 3400);
-  }, []);
-
-  const refreshVault = useCallback(async () => {
-    const [loadedSaves, loadedCheats] = await Promise.all([
-      listSaves(rom.romHash),
-      listCheatsForRom(rom.romHash),
-    ]);
-    setSaves(loadedSaves);
-    setCheats(loadedCheats);
-  }, [rom.romHash]);
+    engine.setShader(mapShaderToAlawi(shader));
+  }, [engine, shader]);
 
   useEffect(() => {
-    refreshVault();
-  }, [refreshVault]);
+    engine.setPerformanceMode(mapPresetToAlawiMode(performancePreset));
+  }, [engine, performancePreset]);
 
-  const postToEmulator = useCallback((msg: Record<string, unknown>): boolean => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return false;
-    win.postMessage({ ...msg, bridgeToken: bridgeTokenRef.current }, '*');
-    return true;
-  }, []);
-
-  // Listen for live save/state/restore events coming back from the emulator runtime iframe
   useEffect(() => {
-    const handleMessage = async (event: MessageEvent) => {
-      const data = event.data;
-      if (!data || data.bridgeToken !== bridgeTokenRef.current) return;
+    engine.setWatermarkMode(watermarkMode);
+  }, [engine, watermarkMode]);
 
-      if (data.type === 'alawi:core-ready') {
+  useEffect(() => {
+    if (!coreReady) return;
+    engine.applyCheats(
+      cheats.map((c) => ({
+        id: c.id,
+        code: c.codeValue,
+        description: c.name,
+        enabled: c.enabled,
+        createdAt: c.createdAt,
+      }))
+    );
+  }, [engine, cheats, coreReady]);
+
+  // Boot cartridge on AlawiEMUx engine
+  useEffect(() => {
+    if (!sys.alawiCoreSystemId) {
+      setCoreReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCoreReady(false);
+    setEngineError(null);
+    setIsPaused(false);
+    setFastForwardSpeed(1);
+    setChunkProgress(null);
+    checkpointAppliedRef.current = false;
+    const currentRom = romRef.current;
+
+    setBootMessage(
+      currentRom.cloudSyncStatus === 'cloud-only'
+        ? 'Downloading ROM chunks from Cloud Vault...'
+        : 'Mounting cartridge on alawiEMU runtime...'
+    );
+
+    const unsubError = engine.on('error', (err: EngineError) => {
+      if (!cancelled) {
+        setEngineError(err.detail ? `${err.message} (${err.detail})` : err.message);
+      }
+    });
+    const unsubState = engine.on('stateChange', ({ state }) => {
+      if (!cancelled) {
+        setIsPaused(state === 'paused');
+      }
+    });
+
+    (async () => {
+      try {
+        const [romResult, existingSaves] = await Promise.all([
+          getRomBinaryWithCloudFallback(currentRom, (prog) => {
+            if (!cancelled) {
+              setChunkProgress(prog);
+              setBootMessage(
+                `Downloading chunk ${prog.completedChunks} of ${prog.totalChunks} (${prog.percent}%)...`
+              );
+            }
+          }),
+          listSaves(currentRom.romHash).catch(() => [] as SaveSlotRecord[]),
+        ]);
+        if (cancelled) return;
+
+        setChunkProgress(null);
+        setSaves(existingSaves);
+
+        if (!romResult.buffer) {
+          setEngineError(
+            romResult.error ||
+              'ROM binary not found locally or in your Cloud Vault. Re-import this cartridge.'
+          );
+          return;
+        }
+
+        if (romResult.downloadedFromCloud) {
+          flashStatus('Cached cartridge locally in OPFS for instant future launches.');
+          onRomCachedRef.current?.();
+        }
+
+        const latestSram =
+          existingSaves.find((s) => s.saveType === 'sram' && Boolean(s.payloadBase64)) ?? null;
+        const initialSramBytes = latestSram?.payloadBase64
+          ? base64ToUint8Array(latestSram.payloadBase64)
+          : null;
+        lastSramChecksumRef.current = initialSramBytes ? fastChecksum(initialSramBytes) : null;
+
+        let mountCanvas: HTMLCanvasElement;
+        if (demoCanvasSlotRef.current) {
+          demoCanvasSlotRef.current.replaceChildren();
+          mountCanvas = document.createElement('canvas');
+          mountCanvas.width = 320;
+          mountCanvas.height = 240;
+          demoCanvasSlotRef.current.appendChild(mountCanvas);
+        } else {
+          mountCanvas = document.createElement('canvas');
+        }
+
+        await engine.mount(mountCanvas, libretroHostRef.current);
+        if (cancelled) return;
+
+        const targetSystemId = (sys.alawiCoreSystemId ?? undefined) as AlawiSystemId | undefined;
+        const mountedFingerprint = await engine.loadCartridge(
+          {
+            kind: 'bytes',
+            bytes: new Uint8Array(romResult.buffer),
+            fileName: currentRom.filename,
+          },
+          {
+            initialSram: initialSramBytes,
+            ...(targetSystemId ? { fallbackSystemId: targetSystemId } : {}),
+          }
+        );
+        if (cancelled) return;
+
+        touchState.loadForSystem(mountedFingerprint.systemId);
+        const mappedAppSysId = (
+          mountedFingerprint.systemId === 'ps1'
+            ? 'psx'
+            : mountedFingerprint.systemId === 'genesis'
+              ? 'md'
+              : mountedFingerprint.systemId
+        ) as SystemId;
+        if (mappedAppSysId in CONSOLE_SYSTEMS && mappedAppSysId !== currentRom.systemId) {
+          void updateRomSystemId(currentRom.id, mappedAppSysId);
+        }
+
         setCoreReady(true);
+        if (initialSramBytes) {
+          flashStatus('In-game save restored automatically from Cloud Save Vault.');
+        }
+
         if (initialCheckpointBase64 && !checkpointAppliedRef.current) {
           checkpointAppliedRef.current = true;
           window.setTimeout(() => {
-            postToEmulator({
-              type: 'alawi:cmd-load-state',
-              requestId: `checkpoint-${Date.now()}`,
-              payloadBase64: initialCheckpointBase64,
-              label: 'Community Checkpoint',
-            });
-          }, 550);
+            void engine
+              .loadStateBytes(base64ToUint8Array(initialCheckpointBase64))
+              .then(() => flashStatus('Loaded Community Checkpoint.'))
+              .catch(() => {});
+          }, 500);
         }
-        return;
-      }
-
-      if (data.type === 'alawi:ram-scan-result') {
-        setRamScanning(false);
-        setRamCandidates(Array.isArray(data.addresses) ? data.addresses : []);
-        setRamTotalMatches(Number(data.totalMatches) || 0);
-        setRamHeapLength(Number(data.heapLength) || 0);
-        return;
-      }
-
-      if (data.type === 'alawi:pokemon-party' && Array.isArray(data.party)) {
-        setLiveParty(data.party as LivePartyMon[]);
-        return;
-      }
-
-      if (data.type === 'alawi:sram-restored') {
-        flashStatus('In-game save restored automatically from your Cloud Save Vault.');
-        return;
-      }
-
-      if (data.type === 'alawi:sram-captured' && typeof data.payloadBase64 === 'string') {
-        try {
-          const saved = await commitSaveSlot({
-            rom: romRef.current,
-            slotNumber: 0,
-            slotLabel: 'In-Game Save',
-            saveType: 'sram',
-            payloadBase64: data.payloadBase64,
-            byteSize: Number(data.byteSize) || 0,
-            skipIfUnchanged: true,
-          });
-          setLastAutoSyncAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
-          await refreshVault();
-          onSavesUpdatedRef.current();
-          if (data.reason === 'in-game') {
-            flashStatus(
-              saved.syncStatus === 'synced'
-                ? 'In-game save synced to Cloud Save Vault.'
-                : 'In-game save stored in local vault.'
-            );
-          }
-        } catch {
-          // Ignore background auto-save transient errors
-        }
-        return;
-      }
-
-      if (data.type === 'alawi:toolbar-state-saved' && typeof data.payloadBase64 === 'string') {
-        try {
-          const saved = await commitSaveSlot({
-            rom: romRef.current,
-            slotNumber: 1,
-            slotLabel: 'Quick Save',
-            saveType: 'state',
-            payloadBase64: data.payloadBase64,
-            byteSize: Number(data.byteSize) || 0,
-            thumbnailDataUrl:
-              typeof data.thumbnailDataUrl === 'string' ? data.thumbnailDataUrl : undefined,
-          });
-          setLastAutoSyncAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
-          await refreshVault();
-          onSavesUpdatedRef.current();
-          flashStatus(
-            saved.syncStatus === 'synced'
-              ? 'Save State synced to Cloud Save Vault.'
-              : 'Save State saved to local vault.'
+      } catch (err) {
+        if (!cancelled) {
+          setChunkProgress(null);
+          setEngineError(
+            err instanceof Error ? err.message : 'Failed to start alawiEMU console runtime.'
           );
-        } catch {
-          // Non-fatal
         }
-        return;
       }
+    })();
 
-      if (data.type === 'alawi:state-captured' && typeof data.payloadBase64 === 'string') {
-        try {
-          const slotNumber = typeof data.slotNumber === 'number' ? data.slotNumber : 1;
-          const slotLabel =
-            typeof data.slotLabel === 'string' && data.slotLabel.trim()
-              ? data.slotLabel.trim()
-              : slotNumber === 1
-              ? 'Quick Save'
-              : `Slot 0${slotNumber}`;
-          const saveType = data.saveType === 'autosave' ? 'autosave' : 'state';
+    return () => {
+      cancelled = true;
+      unsubError();
+      unsubState();
+      void engine.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rom.id, rom.romHash, sys.alawiCoreSystemId, bootNonce]);
 
-          const savedState = await commitSaveSlot({
-            rom: romRef.current,
-            slotNumber,
-            slotLabel,
-            saveType,
-            payloadBase64: data.payloadBase64,
-            byteSize: Number(data.byteSize) || 0,
-            thumbnailDataUrl:
-              typeof data.thumbnailDataUrl === 'string' ? data.thumbnailDataUrl : undefined,
-          });
+  // Automatic SRAM polling + exit flush
+  useEffect(() => {
+    if (!coreReady) return;
+    const poll = window.setInterval(() => {
+      void engine
+        .exportSram()
+        .then((bytes) => emitSramIfChanged(bytes, false, 'in-game'))
+        .catch(() => {});
+    }, 30000);
 
-          // Also sync the in-game SRAM battery save alongside every state save when present
-          if (typeof data.sramBase64 === 'string' && data.sramBase64.length > 0) {
-            await commitSaveSlot({
-              rom: romRef.current,
-              slotNumber: 0,
-              slotLabel: 'In-Game Save',
-              saveType: 'sram',
-              payloadBase64: data.sramBase64,
-              byteSize: Number(data.sramByteSize) || 0,
-            });
-          }
-
-          setSlotLabelInput('');
-          setSavingNow(false);
-          setJustSaved(true);
-          window.setTimeout(() => setJustSaved(false), 2200);
-          setLastAutoSyncAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
-          await refreshVault();
-          onSavesUpdatedRef.current();
-          flashStatus(
-            savedState.syncStatus === 'synced'
-              ? `Saved "${slotLabel}" to Cloud Save Vault (${formatByteSize(savedState.byteSize)}).`
-              : `Saved "${slotLabel}" locally (${formatByteSize(savedState.byteSize)}).`
-          );
-        } catch {
-          setSavingNow(false);
-          flashStatus('Could not save state. Try again in a moment.');
-        }
-        return;
-      }
-
-      if (data.type === 'alawi:sram-manual-result') {
-        setSavingNow(false);
-        if (data.ok && typeof data.payloadBase64 === 'string') {
-          const saved = await commitSaveSlot({
-            rom: romRef.current,
-            slotNumber: 0,
-            slotLabel: 'In-Game Save',
-            saveType: 'sram',
-            payloadBase64: data.payloadBase64,
-            byteSize: Number(data.byteSize) || 0,
-          });
-          setJustSaved(true);
-          window.setTimeout(() => setJustSaved(false), 2200);
-          setLastAutoSyncAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
-          await refreshVault();
-          onSavesUpdatedRef.current();
-          flashStatus(
-            saved.syncStatus === 'synced'
-              ? `In-game save synced to Cloud Save Vault (${formatByteSize(saved.byteSize)}).`
-              : `In-game save stored locally (${formatByteSize(saved.byteSize)}).`
-          );
-        } else {
-          flashStatus(data.error || 'Save inside the game menu first, or click Save State.');
-        }
-        return;
-      }
-
-      if (data.type === 'alawi:exit-flushed') {
-        try {
-          if (typeof data.sramBase64 === 'string' && data.sramBase64.length > 0) {
-            await commitSaveSlot({
-              rom: romRef.current,
-              slotNumber: 0,
-              slotLabel: 'In-Game Save',
-              saveType: 'sram',
-              payloadBase64: data.sramBase64,
-              byteSize: Number(data.sramByteSize) || 0,
-            });
-          }
-          if (typeof data.stateBase64 === 'string' && data.stateBase64.length > 0) {
-            await commitSaveSlot({
-              rom: romRef.current,
-              slotNumber: 0,
-              slotLabel: 'Auto-Save Checkpoint',
-              saveType: 'autosave',
-              payloadBase64: data.stateBase64,
-              byteSize: Number(data.stateByteSize) || 0,
-              thumbnailDataUrl:
-                typeof data.thumbnailDataUrl === 'string' ? data.thumbnailDataUrl : undefined,
-            });
-          }
-          onSavesUpdatedRef.current();
-        } finally {
-          const resolve = exitResolverRef.current;
-          exitResolverRef.current = null;
-          resolve?.();
-        }
-        return;
-      }
-
-      if (data.type === 'alawi:load-complete') {
-        setLoadingSlotId(null);
-        flashStatus(`Loaded "${data.label || 'Save'}" directly into the game.`);
-        return;
-      }
-
-      if (data.type === 'alawi:cmd-error') {
-        setSavingNow(false);
-        setLoadingSlotId(null);
-        flashStatus(data.error || 'Action could not be completed yet. Wait for the game to boot.');
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        void engine
+          .exportSram()
+          .then((bytes) => emitSramIfChanged(bytes, false, 'background'))
+          .catch(() => {});
       }
     };
+    const onPageHide = () => {
+      void engine
+        .exportSram()
+        .then((bytes) => emitSramIfChanged(bytes, false, 'exit'))
+        .catch(() => {});
+    };
 
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [flashStatus, refreshVault]);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [coreReady, engine, emitSramIfChanged]);
 
-  // Automatic live playtime tracking & Currently Playing status lifecycle
+  // Live playtime tracking (30s batches so stage never re-renders on a 1s tick)
   useEffect(() => {
     const deviceLabel = detectDeviceLabel();
     const localHour = new Date().getHours();
     let mounted = true;
     const currentRom = romRef.current;
+    const startTs = Date.now();
+    setSessionStartMs(startTs);
+    lastSessionFlushRef.current = startTs;
 
     postGameSession({
       romHash: currentRom.romHash,
@@ -1065,41 +847,37 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     })
       .then((res) => {
         if (mounted && res.newlyUnlocked.length > 0) {
-          onAchievementsUnlocked(res.newlyUnlocked);
+          onAchievementsUnlockedRef.current(res.newlyUnlocked);
         }
       })
       .catch(() => {});
 
     const tick = window.setInterval(() => {
-      setSessionSeconds((s) => s + 1);
-      unloggedSecondsRef.current += 1;
-
-      if (unloggedSecondsRef.current >= 30) {
-        const chunk = unloggedSecondsRef.current;
-        unloggedSecondsRef.current = 0;
-        void touchRomLastPlayed(romRef.current, chunk).catch(() => {});
-        postGameSession({
-          romHash: romRef.current.romHash,
-          romTitle: romRef.current.title,
-          systemId: romRef.current.systemId,
-          durationSeconds: chunk,
-          deviceLabel,
-          localHour: new Date().getHours(),
+      const now = Date.now();
+      const chunk = Math.max(1, Math.round((now - lastSessionFlushRef.current) / 1000));
+      lastSessionFlushRef.current = now;
+      void touchRomLastPlayed(romRef.current, chunk).catch(() => {});
+      postGameSession({
+        romHash: romRef.current.romHash,
+        romTitle: romRef.current.title,
+        systemId: romRef.current.systemId,
+        durationSeconds: chunk,
+        deviceLabel,
+        localHour: new Date().getHours(),
+      })
+        .then((res) => {
+          if (mounted && res.newlyUnlocked.length > 0) {
+            onAchievementsUnlockedRef.current(res.newlyUnlocked);
+          }
         })
-          .then((res) => {
-            if (mounted && res.newlyUnlocked.length > 0) {
-              onAchievementsUnlocked(res.newlyUnlocked);
-            }
-          })
-          .catch(() => {});
-      }
-    }, 1000);
+        .catch(() => {});
+    }, 30000);
 
     return () => {
       mounted = false;
       window.clearInterval(tick);
-      const remaining = unloggedSecondsRef.current;
-      unloggedSecondsRef.current = 0;
+      const remaining = Math.max(0, Math.round((Date.now() - lastSessionFlushRef.current) / 1000));
+      lastSessionFlushRef.current = Date.now();
       if (remaining > 0) {
         void touchRomLastPlayed(romRef.current, remaining).catch(() => {});
       }
@@ -1113,208 +891,397 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         isEnd: true,
       }).catch(() => {});
     };
-  }, [rom.id, rom.romHash, onAchievementsUnlocked]);
+  }, [rom.id, rom.romHash]);
 
+  // RAM Freeze loop
   useEffect(() => {
-    const onGamepadConnected = (e: GamepadEvent) => {
-      setConnectedGamepad(e.gamepad.id);
-      onGamepadDetected();
-    };
-    const onGamepadDisconnected = () => setConnectedGamepad(null);
-    window.addEventListener('gamepadconnected', onGamepadConnected);
-    window.addEventListener('gamepaddisconnected', onGamepadDisconnected);
-    return () => {
-      window.removeEventListener('gamepadconnected', onGamepadConnected);
-      window.removeEventListener('gamepaddisconnected', onGamepadDisconnected);
-    };
-  }, [onGamepadDetected]);
+    if (!coreReady || frozenRam.length === 0) return;
+    const timer = window.setInterval(() => {
+      const heap = engine.getSystemRam() ?? engine.getGuestHeap();
+      if (!heap) return;
+      for (const f of frozenRamRef.current) {
+        if (f.addr >= 0 && f.addr + 1 < heap.length) {
+          heap[f.addr] = f.value & 0xff;
+          if (f.byteWidth === 2) {
+            heap[f.addr + 1] = (f.value >>> 8) & 0xff;
+          }
+        }
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [coreReady, engine, frozenRam.length]);
 
-  // Boot the emulator runtime AND pre-load any Cloud / Local in-game battery save (SRAM)
+  // Live Soul Link Party RAM polling + party-update/faint-alert broadcast
   useEffect(() => {
-    if (!sys.ejsCore) {
-      setWasmIframeSrcDoc(null);
-      setCoreReady(false);
+    if (!coreReady || !pokemonProfile.isPokemon || pokemonProfile.partyStructOffsets.length === 0) {
+      setRamStatus(pokemonProfile.isPokemon ? 'waiting' : 'unsupported');
       return;
     }
-
-    let revokedUrl: string | null = null;
-    let cancelled = false;
-    setCoreReady(false);
-    const currentRom = romRef.current;
-
-    setBootMessage(
-      currentRom.cloudSyncStatus === 'cloud-only'
-        ? 'Downloading cartridge & saves from your alawiEMU Cloud Vault...'
-        : 'Loading cartridge & syncing Cloud Saves...'
-    );
-
-    (async () => {
-      const [romResult, existingSaves] = await Promise.all([
-        getRomBinaryWithCloudFallback(currentRom),
-        listSaves(currentRom.romHash).catch(() => [] as SaveSlotRecord[]),
-      ]);
-      if (cancelled) return;
-
-      setSaves(existingSaves);
-
-      if (!romResult.buffer) {
-        setWasmError(
-          romResult.error ||
-            'ROM binary not found locally or in your Cloud Vault. Re-import this cartridge.'
-        );
+    const timer = window.setInterval(() => {
+      const heap = engine.getSystemRam() ?? engine.getGuestHeap();
+      if (!heap) {
+        setRamStatus('waiting');
         return;
       }
-      if (romResult.downloadedFromCloud) {
-        flashStatus('Downloaded cartridge from alawiEMU Cloud Vault and cached offline.');
-        onRomCachedRef.current?.();
+      const snapshot = readPokemonPartyFromHeap(
+        heap,
+        (sys.alawiCoreSystemId ?? 'gba') as AlawiSystemId,
+        pokemonProfile.partyStructOffsets,
+        pokemonProfile.partySlotStride || 100
+      );
+      if (snapshot.length === 0) {
+        setRamStatus('waiting');
+        return;
+      }
+      setRamStatus('reading');
+
+      const mapped: LivePartyMon[] = snapshot.map((s) => ({
+        speciesId: s.speciesId,
+        level: s.level,
+        hp: s.hp,
+        maxHp: s.maxHp,
+      }));
+
+      // Check faint transitions and broadcast over Soul Link party session
+      const prev = prevPartyRef.current;
+      let changed = prev.length !== mapped.length;
+      for (let i = 0; i < mapped.length; i += 1) {
+        const curMon = mapped[i];
+        const prevMon = prev[i];
+        if (!curMon) continue;
+        if (!prevMon || curMon.hp !== prevMon.hp || curMon.level !== prevMon.level) {
+          changed = true;
+        }
+        if (prevMon && prevMon.hp > 0 && curMon.hp === 0) {
+          void partySessionRef.current?.sendSoulLinkEvent('faint-alert', {
+            pokemonName: `Slot ${i + 1}`,
+            routeName: 'Active Party',
+          });
+        }
       }
 
-      // Find the newest in-game battery save (SRAM) to inject automatically at boot
-      const latestSram =
-        existingSaves.find((s) => s.saveType === 'sram' && Boolean(s.payloadBase64)) ?? null;
+      if (changed) {
+        prevPartyRef.current = mapped;
+        setLiveParty(mapped);
+        void partySessionRef.current?.sendSoulLinkEvent('party-update', mapped);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [coreReady, engine, pokemonProfile, sys.alawiCoreSystemId]);
 
-      const blob = new Blob([romResult.buffer], { type: 'application/octet-stream' });
-      revokedUrl = URL.createObjectURL(blob);
-      setWasmError(null);
-      setWasmIframeSrcDoc(
-        buildCoreIframeHtml({
-          romUrl: revokedUrl,
-          romHash: currentRom.romHash,
-          core: sys.ejsCore!,
-          romName: currentRom.title,
-          shader,
-          preset: performancePreset,
-          bridgeToken: bridgeTokenRef.current,
-          initialSramBase64: latestSram?.payloadBase64 || null,
-        })
-      );
-    })();
-
-    return () => {
-      cancelled = true;
-      if (revokedUrl) URL.revokeObjectURL(revokedUrl);
-    };
-  }, [rom.id, rom.romHash, sys.ejsCore, shader, performancePreset, flashStatus]);
-
-  const handleQuickSave = useCallback(
-    (useCustomName = false) => {
+  const commitStateToSlot = useCallback(
+    async (slotNumber: number, label: string) => {
       if (!coreReady) {
-        flashStatus('Wait for the game to finish booting, then click Save.');
+        flashStatus('Wait for game boot to finish before saving.');
         return;
       }
       setSavingNow(true);
+      try {
+        const slotRecord = await engine.saveState(slotNumber, label);
+        const { record: savedState, syncError } = await commitSaveSlotWithStatus({
+          rom: romRef.current,
+          slotNumber,
+          slotLabel: label,
+          saveType: 'state',
+          payloadBase64: uint8ArrayToBase64(slotRecord.payload),
+          byteSize: slotRecord.byteLength,
+          thumbnailDataUrl: slotRecord.thumbnailDataUrl,
+        });
+
+        const sramBytes = await engine.exportSram().catch(() => new Uint8Array(0));
+        if (sramBytes.byteLength > 0 && hasMeaningfulBytes(sramBytes)) {
+          lastSramChecksumRef.current = fastChecksum(sramBytes);
+          await commitSaveSlot({
+            rom: romRef.current,
+            slotNumber: 0,
+            slotLabel: 'In-Game Save',
+            saveType: 'sram',
+            payloadBase64: uint8ArrayToBase64(sramBytes),
+            byteSize: sramBytes.byteLength,
+          });
+        }
+
+        setSlotLabelInput('');
+        setJustSaved(true);
+        window.setTimeout(() => setJustSaved(false), 2200);
+        setLastAutoSyncAt(
+          new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        );
+        await refreshVault();
+        onSavesUpdatedRef.current();
+        flashStatus(
+          savedState.syncStatus === 'synced'
+            ? `Saved "${label}" to Cloud Save Vault.`
+            : syncError
+            ? `Saved "${label}" locally (${syncError})`
+            : `Saved "${label}" locally.`
+        );
+      } catch {
+        flashStatus('Could not capture save state yet.');
+      } finally {
+        setSavingNow(false);
+      }
+    },
+    [coreReady, engine, flashStatus, refreshVault]
+  );
+
+  const handleQuickSave = useCallback(
+    async (useCustomName = false) => {
       const customLabel = useCustomName ? slotLabelInput.trim() : '';
       let slotNumber = 1;
       if (customLabel) {
         const usedStateSlots = new Set(
           saves.filter((s) => s.saveType === 'state').map((s) => s.slotNumber)
         );
-        for (let i = 2; i <= 9; i++) {
+        for (let i = 2; i <= 9; i += 1) {
           if (!usedStateSlots.has(i)) {
             slotNumber = i;
             break;
           }
         }
       }
-
-      const sent = postToEmulator({
-        type: 'alawi:cmd-save-state',
-        requestId: `save-${Date.now()}`,
-        slotNumber,
-        slotLabel: customLabel || 'Quick Save',
-        saveType: 'state',
-      });
-      if (!sent) {
-        setSavingNow(false);
-        flashStatus('Emulator is not ready yet.');
-      }
+      const label = customLabel || (slotNumber === 1 ? 'Save Slot 1' : `Slot 0${slotNumber}`);
+      await commitStateToSlot(slotNumber, label);
     },
-    [coreReady, flashStatus, postToEmulator, saves, slotLabelInput]
+    [commitStateToSlot, saves, slotLabelInput]
   );
 
-  const handleManualSyncSram = useCallback(() => {
+  const handleSaveNewSlot = useCallback(async () => {
+    const usedStateSlots = new Set(
+      saves.filter((s) => s.saveType === 'state').map((s) => s.slotNumber)
+    );
+    let nextSlot = 2;
+    for (let i = 2; i <= 9; i += 1) {
+      if (!usedStateSlots.has(i)) {
+        nextSlot = i;
+        break;
+      }
+    }
+    const label = slotLabelInput.trim() || `Slot 0${nextSlot}`;
+    await commitStateToSlot(nextSlot, label);
+  }, [commitStateToSlot, saves, slotLabelInput]);
+
+  handleQuickSaveRef.current = (useCustomName = false) => {
+    void handleQuickSave(useCustomName);
+  };
+
+  const handleManualSyncSram = useCallback(async () => {
     if (!coreReady) {
-      flashStatus('Wait for the game to finish booting first.');
+      flashStatus('Wait for game boot to finish first.');
       return;
     }
     setSavingNow(true);
-    const sent = postToEmulator({
-      type: 'alawi:cmd-sync-sram',
-      requestId: `sram-${Date.now()}`,
-    });
-    if (!sent) {
+    try {
+      const sramNow = await engine.exportSram();
+      if (sramNow.byteLength > 0 && hasMeaningfulBytes(sramNow)) {
+        lastSramChecksumRef.current = fastChecksum(sramNow);
+        const { record: saved, syncError } = await commitSaveSlotWithStatus({
+          rom: romRef.current,
+          slotNumber: 0,
+          slotLabel: 'In-Game Save',
+          saveType: 'sram',
+          payloadBase64: uint8ArrayToBase64(sramNow),
+          byteSize: sramNow.byteLength,
+        });
+        setJustSaved(true);
+        window.setTimeout(() => setJustSaved(false), 2200);
+        setLastAutoSyncAt(
+          new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        );
+        await refreshVault();
+        onSavesUpdatedRef.current();
+        flashStatus(
+          saved.syncStatus === 'synced'
+            ? `In-game save synced (${formatByteSize(saved.byteSize)}).`
+            : syncError
+            ? `In-game save stored locally (${syncError})`
+            : `In-game save stored locally (${formatByteSize(saved.byteSize)}).`
+        );
+      } else {
+        flashStatus('No in-game battery save written yet.');
+      }
+    } catch {
+      flashStatus('Could not read in-game SRAM.');
+    } finally {
       setSavingNow(false);
-      flashStatus('Emulator is not ready yet.');
     }
-  }, [coreReady, flashStatus, postToEmulator]);
+  }, [coreReady, engine, flashStatus, refreshVault]);
 
   const handleLoadSlot = useCallback(
-    (slot: SaveSlotRecord) => {
+    async (slot: SaveSlotRecord) => {
       if (!coreReady) {
-        flashStatus('Wait for the game to finish booting before loading a save.');
+        flashStatus('Wait for game boot to finish first.');
         return;
-      }
-      if (!slot.payloadBase64) {
-        flashStatus('Save file data is still syncing from Cloud Vault. Refresh in a moment.');
-        return;
-      }
-
-      // Detect rapid Quick Load spam (5+ loads within 2 minutes) -> Rex sweats!
-      const now = Date.now();
-      quickLoadTimestampsRef.current = [
-        ...quickLoadTimestampsRef.current.filter((t) => now - t < 120_000),
-        now,
-      ];
-      if (quickLoadTimestampsRef.current.length >= 5) {
-        setRexPipMood('sweating');
-        setRexPipNote('5 quick-loads in 2 min... rough boss?');
-        window.setTimeout(() => {
-          setRexPipMood('playing');
-          setRexPipNote(null);
-        }, 7000);
       }
 
       setLoadingSlotId(slot.id);
-      const sent = postToEmulator({
-        type: slot.saveType === 'sram' ? 'alawi:cmd-load-sram' : 'alawi:cmd-load-state',
-        requestId: `load-${Date.now()}`,
-        payloadBase64: slot.payloadBase64,
-        label:
-          slot.slotLabel ||
-          (slot.saveType === 'sram'
-            ? 'In-Game Save'
-            : slot.saveType === 'autosave'
-            ? 'Auto-Save'
-            : `Slot 0${slot.slotNumber}`),
-      });
-      if (!sent) {
+      const label =
+        slot.slotLabel ||
+        (slot.saveType === 'sram'
+          ? 'In-Game Save'
+          : slot.saveType === 'autosave'
+          ? 'Auto-Save'
+          : `Slot 0${slot.slotNumber}`);
+
+      try {
+        let payloadBase64 = slot.payloadBase64;
+        if (!payloadBase64) {
+          flashStatus(`Fetching "${label}" from Cloud Vault...`);
+          const hydrated = await hydrateSavePayload(slot);
+          if (!hydrated) {
+            flashStatus('Save bytes are unavailable in Cloud Vault or this device.');
+            return;
+          }
+          payloadBase64 = hydrated;
+          setSaves((prev) =>
+            prev.map((s) => (s.id === slot.id ? { ...s, payloadBase64: hydrated } : s))
+          );
+        }
+
+        const now = Date.now();
+        quickLoadTimestampsRef.current = [
+          ...quickLoadTimestampsRef.current.filter((t) => now - t < 120_000),
+          now,
+        ];
+        if (quickLoadTimestampsRef.current.length >= 5) {
+          setRexPipMood('sweating');
+          setRexPipNote('Rapid reloads');
+          window.setTimeout(() => {
+            setRexPipMood('playing');
+            setRexPipNote(null);
+          }, 6000);
+        }
+
+        const bytes = base64ToUint8Array(payloadBase64);
+        if (slot.saveType === 'sram') {
+          await putLocalSaveSlot({
+            ...slot,
+            payloadBase64,
+            updatedAt: new Date().toISOString(),
+          });
+          const injectedLive = await engine.importSram(bytes);
+          if (!injectedLive) {
+            setBootNonce((n) => n + 1);
+            flashStatus(`Rebooting cartridge with "${label}"...`);
+            return;
+          }
+        } else {
+          await engine.loadStateBytes(bytes);
+        }
+        flashStatus(`Loaded "${label}".`);
+      } catch {
+        flashStatus('Could not load save slot.');
+      } finally {
         setLoadingSlotId(null);
-        flashStatus('Emulator is not ready yet.');
       }
     },
-    [coreReady, flashStatus, postToEmulator]
+    [coreReady, engine, flashStatus]
   );
 
-  // Poll Pokémon party RAM every 3 seconds when Soul Link tab is open on a Pokémon ROM
-  useEffect(() => {
-    if (!coreReady || !pokemonProfile.isPokemon || pokemonProfile.partyStructOffsets.length === 0) {
+  handleLoadSlotRef.current = (slot: SaveSlotRecord) => {
+    void handleLoadSlot(slot);
+  };
+
+  const handleSyncSlotToCloud = useCallback(
+    async (slot: SaveSlotRecord) => {
+      setSyncingSlotId(slot.id);
+      try {
+        const res = await syncSaveSlotToCloud(slot);
+        await refreshVault();
+        onSavesUpdatedRef.current();
+        if (res.ok) {
+          setLastAutoSyncAt(
+            new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+          );
+          flashStatus(`Synced "${slot.slotLabel || `Slot 0${slot.slotNumber}`}" to Cloud Vault.`);
+        } else {
+          flashStatus(res.error || 'Could not sync save to Cloud Vault.');
+        }
+      } finally {
+        setSyncingSlotId(null);
+      }
+    },
+    [flashStatus, refreshVault]
+  );
+
+  const handleSyncAllLocalSaves = useCallback(async () => {
+    const unsynced = saves.filter((s) => s.syncStatus !== 'synced');
+    if (unsynced.length === 0) {
+      await refreshVault();
+      flashStatus('All saves are synced with Cloud Vault.');
       return;
     }
-    const timer = window.setInterval(() => {
-      postToEmulator({
-        type: 'alawi:cmd-read-pokemon',
-        structOffsets: pokemonProfile.partyStructOffsets,
-        stride: pokemonProfile.partySlotStride,
-      });
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [coreReady, pokemonProfile, postToEmulator]);
+    setSyncingAllSaves(true);
+    let syncedCount = 0;
+    let firstErr: string | undefined;
+    try {
+      for (const s of unsynced) {
+        const res = await syncSaveSlotToCloud(s);
+        if (res.ok) syncedCount += 1;
+        else if (!firstErr && res.error) firstErr = res.error;
+      }
+      await refreshVault();
+      onSavesUpdatedRef.current();
+      if (syncedCount > 0) {
+        setLastAutoSyncAt(
+          new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        );
+      }
+      flashStatus(
+        syncedCount === unsynced.length
+          ? `Synced ${syncedCount} save${syncedCount === 1 ? '' : 's'} to Cloud Vault.`
+          : firstErr || `Synced ${syncedCount} of ${unsynced.length} saves.`
+      );
+    } finally {
+      setSyncingAllSaves(false);
+    }
+  }, [flashStatus, refreshVault, saves]);
+
+  const handleRestoreBackup = useCallback(
+    async (bak: SaveSlotBackupRecord) => {
+      if (!bak.payloadBase64) {
+        flashStatus('Backup bytes unavailable.');
+        return;
+      }
+      const restored: SaveSlotRecord = {
+        id: bak.slotId,
+        romHash: bak.romHash,
+        romTitle: bak.romTitle,
+        systemId: bak.systemId,
+        slotNumber: bak.slotNumber,
+        slotLabel: bak.slotLabel,
+        saveType: bak.saveType,
+        payloadBase64: bak.payloadBase64,
+        byteSize: bak.byteSize,
+        checksum: bak.checksum,
+        deviceLabel: detectDeviceLabel(),
+        updatedAt: new Date().toISOString(),
+        syncStatus: 'local',
+      };
+      await putLocalSaveSlot(restored);
+      await refreshVault();
+      onSavesUpdatedRef.current();
+      if (coreReady) {
+        await handleLoadSlot(restored);
+      } else {
+        flashStatus(`Restored "${bak.slotLabel}" to active slot.`);
+      }
+    },
+    [coreReady, flashStatus, handleLoadSlot, refreshVault]
+  );
 
   const handleShareCheckpoint = async (slot: SaveSlotRecord) => {
-    if (!slot.payloadBase64) return;
+    let payloadBase64 = slot.payloadBase64;
+    if (!payloadBase64) {
+      payloadBase64 = (await hydrateSavePayload(slot)) || '';
+    }
+    if (!payloadBase64) {
+      flashStatus('Save payload unavailable to share.');
+      return;
+    }
     const sbUser = await getCurrentSupabaseUser();
     if (!currentUser || !sbUser) {
-      flashStatus('Sign in to publish Jump-In Checkpoints to Community.');
+      flashStatus('Sign in to publish Jump-In Checkpoints.');
       return;
     }
     setSharingSlotId(slot.id);
@@ -1324,21 +1291,19 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         username: currentUser.username,
         displayName: currentUser.displayName,
         postType: 'checkpoint',
-        title: `${rom.title} — ${label}`,
-        body: `Jump-In Save State (${formatByteSize(slot.byteSize)}). Boot directly into this moment if you own the matching cartridge.`,
+        title: `${rom.title} - ${label}`,
+        body: `Jump-In Save State (${formatByteSize(slot.byteSize)}).`,
         romHash: rom.romHash,
         systemId: rom.systemId,
         payload: {
-          savePayloadBase64: slot.payloadBase64,
+          savePayloadBase64: payloadBase64,
           byteSize: slot.byteSize,
           slotLabel: label,
         },
       });
       if (res.ok) {
-        flashStatus(`Shared "${label}" as a Community Jump-In Checkpoint!`);
+        flashStatus(`Shared "${label}" checkpoint.`);
         onCheckpointShared?.();
-        setRexPipMood('celebrating');
-        window.setTimeout(() => setRexPipMood('playing'), 3500);
       } else {
         flashStatus(res.error || 'Could not publish checkpoint.');
       }
@@ -1354,30 +1319,72 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     reset: boolean;
   }) => {
     setRamScanning(true);
-    postToEmulator({
-      type: 'alawi:cmd-ram-scan',
-      mode: params.mode,
-      value: params.value,
-      byteWidth: params.byteWidth,
-      reset: params.reset,
-      prevCandidates: params.reset ? [] : ramCandidates,
-    });
-    onRamScanPerformed?.();
+    try {
+      const heap = engine.getGuestHeap();
+      if (!heap || !heap.length) {
+        setRamCandidates([]);
+        setRamTotalMatches(0);
+        setRamHeapLength(0);
+        flashStatus('Guest RAM heap unavailable for this core.');
+        return;
+      }
+      const width = params.byteWidth;
+      const targetVal = Number(params.value) || 0;
+      const readAt = (addr: number) =>
+        width === 2 ? (heap[addr] ?? 0) | ((heap[addr + 1] ?? 0) << 8) : (heap[addr] ?? 0);
+      const matches: RamCandidate[] = [];
+      let total = 0;
+
+      if (ramCandidates.length > 0 && !params.reset) {
+        for (const item of ramCandidates) {
+          if (item.addr < 0 || item.addr + width > heap.length) continue;
+          const curV = readAt(item.addr);
+          let ok = false;
+          if (params.mode === 'exact') ok = curV === targetVal;
+          else if (params.mode === 'decreased')
+            ok = targetVal > 0 ? item.value - curV === targetVal : curV < item.value;
+          else if (params.mode === 'increased')
+            ok = targetVal > 0 ? curV - item.value === targetVal : curV > item.value;
+          if (ok) {
+            total += 1;
+            if (matches.length < 4000) matches.push({ addr: item.addr, value: curV });
+          }
+        }
+      } else {
+        const scanLimit = Math.min(heap.length - width, 2 * 1024 * 1024);
+        for (let a = 0; a < scanLimit; a += width) {
+          const v = readAt(a);
+          if (v === targetVal) {
+            total += 1;
+            if (matches.length < 4000) matches.push({ addr: a, value: v });
+          }
+        }
+      }
+
+      setRamCandidates(matches);
+      setRamTotalMatches(total);
+      setRamHeapLength(heap.length);
+      onRamScanPerformed?.();
+    } finally {
+      setRamScanning(false);
+    }
   };
 
   const handleWriteRam = (addr: number, value: number, byteWidth: 1 | 2) => {
-    postToEmulator({ type: 'alawi:cmd-ram-write', addr, value, byteWidth });
-    setRamCandidates((prev) => prev.map((c) => (c.addr === addr ? { ...c, value } : c)));
-    flashStatus(`Wrote ${value} to 0x${addr.toString(16).toUpperCase()}.`);
-    onRamScanPerformed?.();
+    const heap = engine.getGuestHeap();
+    if (heap && addr >= 0 && addr + 1 < heap.length) {
+      heap[addr] = value & 0xff;
+      if (byteWidth === 2) heap[addr + 1] = (value >>> 8) & 0xff;
+      setRamCandidates((prev) => prev.map((c) => (c.addr === addr ? { ...c, value } : c)));
+      flashStatus(`Wrote ${value} to 0x${addr.toString(16).toUpperCase()}.`);
+      onRamScanPerformed?.();
+    }
   };
 
   const handleToggleFreezeRam = (addr: number, value: number, byteWidth: 1 | 2) => {
     setFrozenRam((prev) => {
       const exists = prev.some((f) => f.addr === addr);
-      const next = exists ? prev.filter((f) => f.addr !== addr) : [...prev, { addr, value, byteWidth }];
-      postToEmulator({ type: 'alawi:cmd-ram-freeze', frozen: next });
-      return next;
+      return exists ? prev.filter((f) => f.addr !== addr) : [...prev, { addr, value, byteWidth }];
     });
     onRamScanPerformed?.();
   };
@@ -1388,7 +1395,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     addrHex: string;
   }) => {
     const record: CloudCheatRecord = {
-      id: `cheat-${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`,
+      id: generateUuid(),
       romHash: rom.romHash,
       systemId: rom.systemId,
       name: params.name,
@@ -1419,18 +1426,17 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
       });
     }
     onCommunityCheatPublished?.();
-    flashStatus(`Published "${params.name}" to your Cheats & Community.`);
+    flashStatus(`Published "${params.name}".`);
   };
 
   const handleCaptureHostCanvasStream = (): MediaStream | null => {
     try {
-      const iframeDoc = iframeRef.current?.contentDocument;
-      const canvas = iframeDoc?.querySelector('#game canvas') || iframeDoc?.querySelector('canvas');
-      if (canvas && typeof (canvas as HTMLCanvasElement).captureStream === 'function') {
-        return (canvas as HTMLCanvasElement).captureStream(60);
+      const canvas = engine.getActiveCanvas();
+      if (canvas && typeof canvas.captureStream === 'function') {
+        return canvas.captureStream(60);
       }
     } catch {
-      // Cross-origin guard
+      // Ignore capture error
     }
     return null;
   };
@@ -1442,42 +1448,60 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
       kind === 'flip-screen'
         ? 'Flipped Screen (10s)'
         : kind === 'dmg-green'
-        ? 'DMG Pea-Soup Filter (12s)'
-        : 'Confetti Burst';
-    flashStatus(`${senderName} triggered Crowd Modifier: ${label}!`);
+        ? 'DMG Filter (12s)'
+        : 'Confetti';
+    flashStatus(`${senderName} triggered ${label}`);
     window.setTimeout(() => {
       setActiveCrowdEffect((cur) => (cur === kind ? null : cur));
     }, kind === 'dmg-green' ? 12000 : kind === 'flip-screen' ? 10000 : 4000);
   };
 
-  const handleBackWithAutoSave = useCallback(async () => {
-    if (!coreReady || exitingWithSave) {
-      onBack();
-      return;
-    }
-    setExitingWithSave(true);
-    await new Promise<void>((resolve) => {
-      const timeout = window.setTimeout(() => {
-        exitResolverRef.current = null;
-        resolve();
-      }, 1500);
-      exitResolverRef.current = () => {
-        window.clearTimeout(timeout);
-        resolve();
-      };
-      const sent = postToEmulator({
-        type: 'alawi:cmd-flush-exit',
-        requestId: `exit-${Date.now()}`,
-      });
-      if (!sent) {
-        window.clearTimeout(timeout);
-        exitResolverRef.current = null;
-        resolve();
+  const handleExitWithAutoSave = useCallback(
+    async (destination?: string) => {
+      if (!coreReady || exitingWithSave) {
+        if (destination && onNavigate) onNavigate(destination);
+        else onBack();
+        return;
       }
-    });
-    setExitingWithSave(false);
-    onBack();
-  }, [coreReady, exitingWithSave, onBack, postToEmulator]);
+      setExitingWithSave(true);
+      try {
+        await Promise.race([
+          (async () => {
+            const sramBytes = await engine.exportSram().catch(() => new Uint8Array(0));
+            if (sramBytes.byteLength > 0 && hasMeaningfulBytes(sramBytes)) {
+              await commitSaveSlot({
+                rom: romRef.current,
+                slotNumber: 0,
+                slotLabel: 'In-Game Save',
+                saveType: 'sram',
+                payloadBase64: uint8ArrayToBase64(sramBytes),
+                byteSize: sramBytes.byteLength,
+              });
+            }
+            const autoState = await engine.saveState(0, 'Auto-Save Checkpoint').catch(() => null);
+            if (autoState && autoState.byteLength > 0) {
+              await commitSaveSlot({
+                rom: romRef.current,
+                slotNumber: 0,
+                slotLabel: 'Auto-Save Checkpoint',
+                saveType: 'autosave',
+                payloadBase64: uint8ArrayToBase64(autoState.payload),
+                byteSize: autoState.byteLength,
+                thumbnailDataUrl: autoState.thumbnailDataUrl,
+              });
+            }
+            onSavesUpdatedRef.current();
+          })(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      } finally {
+        setExitingWithSave(false);
+        if (destination && onNavigate) onNavigate(destination);
+        else onBack();
+      }
+    },
+    [coreReady, engine, exitingWithSave, onBack, onNavigate]
+  );
 
   const handleImportSaveFile = async (file: File) => {
     const buffer = await file.arrayBuffer();
@@ -1485,12 +1509,15 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     const base64 = uint8ArrayToBase64(bytes);
     const isSram = /\.(sav|srm|dsv|eep|fla|sra)$/i.test(file.name);
     const saveType = isSram ? 'sram' : 'state';
-    const slotNumber = isSram ? 0 : Math.min(9, saves.filter((s) => s.saveType === 'state').length + 1);
+    const slotNumber = isSram
+      ? 0
+      : Math.min(9, saves.filter((s) => s.saveType === 'state').length + 1);
 
     const saved = await commitSaveSlot({
       rom,
       slotNumber,
-      slotLabel: slotLabelInput.trim() || (isSram ? 'Imported In-Game Save' : file.name.replace(/\.[^.]+$/, '')),
+      slotLabel:
+        slotLabelInput.trim() || (isSram ? 'Imported In-Game Save' : file.name.replace(/\.[^.]+$/, '')),
       saveType,
       payloadBase64: base64,
       byteSize: bytes.byteLength,
@@ -1500,20 +1527,16 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     await refreshVault();
     onSavesUpdated();
 
-    // If the game is already running, immediately offer/inject SRAM if imported
     if (isSram && coreReady) {
-      postToEmulator({
-        type: 'alawi:cmd-load-sram',
-        requestId: `import-${Date.now()}`,
-        payloadBase64: base64,
-        label: saved.slotLabel || file.name,
-      });
+      const injectedLive = await engine.importSram(bytes);
+      if (!injectedLive) {
+        setBootNonce((n) => n + 1);
+        flashStatus(`Rebooting cartridge with "${saved.slotLabel || file.name}"...`);
+      } else {
+        flashStatus(`Imported "${saved.slotLabel || file.name}" into active cartridge.`);
+      }
     } else {
-      flashStatus(
-        saved.syncStatus === 'synced'
-          ? `Imported "${saved.slotLabel || file.name}" to Cloud Save Vault. Click Load to restore it.`
-          : `Imported "${saved.slotLabel || file.name}" locally (${formatByteSize(saved.byteSize)}).`
-      );
+      flashStatus(`Imported "${saved.slotLabel || file.name}".`);
     }
   };
 
@@ -1524,9 +1547,16 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     flashStatus(`Deleted "${slot.slotLabel || `Slot 0${slot.slotNumber}`}".`);
   };
 
-  const handleExportSave = (slot: SaveSlotRecord) => {
-    if (!slot.payloadBase64) return;
-    const bytes = base64ToUint8Array(slot.payloadBase64);
+  const handleExportSave = async (slot: SaveSlotRecord) => {
+    let payloadBase64 = slot.payloadBase64;
+    if (!payloadBase64) {
+      payloadBase64 = (await hydrateSavePayload(slot)) || '';
+    }
+    if (!payloadBase64) {
+      flashStatus('Could not download save payload from Cloud Vault.');
+      return;
+    }
+    const bytes = base64ToUint8Array(payloadBase64);
     const blob = new Blob([bytes], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1548,19 +1578,16 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const handleAddCheat = async (e: React.FormEvent) => {
     e.preventDefault();
     setCheatError(null);
-
     const trimmedName = newCheatName.trim();
     if (!trimmedName) {
       setCheatError('Enter a name for this cheat.');
       return;
     }
-
     const clientCheck = validateCheatCode(newCheatFormat, newCheatCode);
     if (!clientCheck.valid) {
       setCheatError(clientCheck.error || 'Invalid cheat code format.');
       return;
     }
-
     setSubmittingCheat(true);
     try {
       const res = await fetch('/api/validate/cheat', {
@@ -1577,9 +1604,8 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         setCheatError(data.error || 'Server rejected cheat code.');
         return;
       }
-
       const record: CloudCheatRecord = {
-        id: `cheat-${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`,
+        id: generateUuid(),
         romHash: rom.romHash,
         systemId: rom.systemId,
         name: data.sanitized.name,
@@ -1589,14 +1615,13 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         createdAt: new Date().toISOString(),
         syncStatus: 'local',
       };
-
       await saveCheatRecord(record);
       setNewCheatName('');
       setNewCheatCode('');
       await refreshVault();
       flashStatus(`Added "${record.name}".`);
     } catch {
-      setCheatError('Could not validate cheat code. Check connection and try again.');
+      setCheatError('Could not validate cheat code.');
     } finally {
       setSubmittingCheat(false);
     }
@@ -1608,74 +1633,576 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     flashStatus('Removed cheat entry.');
   };
 
-  const handleToggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      stageWrapperRef.current?.requestFullscreen?.().catch(() => {});
+  const handleTogglePlayPause = () => {
+    if (!coreReady) return;
+    if (isPaused) {
+      engine.start();
+      setIsPaused(false);
     } else {
-      document.exitFullscreen?.().catch(() => {});
+      engine.pause();
+      setIsPaused(true);
     }
   };
 
-  const stageAspectStyle = useMemo<React.CSSProperties>(() => {
-    if (aspectMode === 'stretch') {
-      return { width: '100%', height: '100%', maxWidth: '1100px', minHeight: '420px' };
+  const handleCycleFastForward = () => {
+    if (!coreReady) return;
+    const next: FastForwardSpeed = fastForwardSpeed === 1 ? 2 : fastForwardSpeed === 2 ? 3 : 1;
+    setFastForwardSpeed(next);
+    engine.setFastForwardSpeed(next);
+    flashStatus(next === 1 ? 'Normal speed (1x)' : `Fast-forward ${next}x`);
+  };
+
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    engine.setMuted(next);
+  };
+
+  const handleVolumeChange = (nextVol: number) => {
+    const clamped = Math.max(0, Math.min(1, nextVol));
+    setVolume(clamped);
+    engine.setVolume(clamped);
+    if (clamped > 0 && muted) {
+      setMuted(false);
+      engine.setMuted(false);
     }
-    if (aspectMode === '16:9') {
-      return { maxWidth: '920px', aspectRatio: '16 / 9' };
+  };
+
+  const handleToggleFullscreen = async () => {
+    const el = stageWrapperRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    try {
+      const currentFs = document.fullscreenElement ?? doc.webkitFullscreenElement;
+      if (currentFs) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        setPseudoFullscreen(false);
+      } else if (el?.requestFullscreen) {
+        await el.requestFullscreen();
+        setPseudoFullscreen(false);
+      } else if (el?.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        setPseudoFullscreen(false);
+      } else {
+        setPseudoFullscreen((v) => !v);
+      }
+    } catch {
+      setPseudoFullscreen((v) => !v);
     }
-    if (aspectMode === '4:3') {
-      return { maxWidth: '760px', aspectRatio: '4 / 3' };
+  };
+
+  const stageBoxStyle = useMemo<React.CSSProperties>(() => {
+    const padX = isTouchDevice ? (isPortrait ? 8 : 12) : 24;
+    const padY = isTouchDevice ? (isPortrait ? 12 : 12) : showCanvasHud ? 84 : 24;
+    const availW = Math.max(240, viewportBox.width - padX);
+    const availH = Math.max(180, viewportBox.height - padY);
+
+    if (viewportBox.width === 0 || viewportBox.height === 0) {
+      const ratio = parseAspectNumeric(aspectMode, sys.nativeWidth, sys.nativeHeight);
+      return ratio === null
+        ? { width: '100%', height: '100%' }
+        : { width: '100%', height: '100%', maxHeight: '100%', aspectRatio: String(ratio) };
+    }
+
+    const targetRatio = parseAspectNumeric(aspectMode, sys.nativeWidth, sys.nativeHeight);
+    if (targetRatio === null) {
+      return { width: `${availW}px`, height: `${availH}px` };
+    }
+
+    let w = availW;
+    let h = w / targetRatio;
+    if (h > availH) {
+      h = availH;
+      w = h * targetRatio;
     }
     return {
-      maxWidth: sys.dualScreen ? '480px' : '840px',
-      aspectRatio: sys.aspectRatio,
+      width: `${Math.floor(w)}px`,
+      height: `${Math.floor(h)}px`,
     };
-  }, [aspectMode, sys.aspectRatio, sys.dualScreen]);
+  }, [
+    aspectMode,
+    isPortrait,
+    isTouchDevice,
+    showCanvasHud,
+    sys.nativeHeight,
+    sys.nativeWidth,
+    viewportBox.height,
+    viewportBox.width,
+  ]);
 
-  const formattedSessionTimer = `${String(Math.floor(sessionSeconds / 60)).padStart(2, '0')}:${String(
-    sessionSeconds % 60
-  ).padStart(2, '0')}`;
+  const activeTouchOpacity = touchState.touchLayout.zones.dpad.opacity;
+  const activeTouchScale = touchState.touchLayout.zones.dpad.scale;
+  const targetAlawiSystemId = (sys.alawiCoreSystemId ?? 'gba') as AlawiSystemId;
+  const cloudQuotaPct = Math.min(
+    100,
+    Math.round((cloudQuotaBytesUsed / USER_CLOUD_ROM_QUOTA_BYTES) * 100)
+  );
 
-  const drawerContent = (
-    <div className="flex flex-col h-full">
-      <div className="p-4 border-b border-[#2B2F36] space-y-3 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-base font-bold text-[#F4F4F5]">Console Deck</h2>
+  const stateSaves = useMemo(
+    () =>
+      saves
+        .filter((s) => s.saveType === 'state')
+        .sort((a, b) => a.slotNumber - b.slotNumber || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+    [saves]
+  );
+  const sramSaves = useMemo(
+    () =>
+      saves
+        .filter((s) => s.saveType === 'sram')
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+    [saves]
+  );
+  const autoSaves = useMemo(
+    () =>
+      saves
+        .filter((s) => s.saveType === 'autosave')
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+    [saves]
+  );
+  const unsyncedSaveCount = useMemo(
+    () => saves.filter((s) => s.syncStatus !== 'synced').length,
+    [saves]
+  );
+
+  const renderSaveRow = (slot: SaveSlotRecord, compact: boolean) => {
+    const label =
+      slot.slotLabel ||
+      (slot.saveType === 'sram'
+        ? 'In-Game Save'
+        : slot.saveType === 'autosave'
+        ? 'Auto-Save'
+        : `Slot 0${slot.slotNumber}`);
+    const isSynced = slot.syncStatus === 'synced';
+    const isBusySync = syncingSlotId === slot.id;
+    const isBusyLoad = loadingSlotId === slot.id;
+    const isBusyShare = sharingSlotId === slot.id;
+
+    return (
+      <div
+        key={slot.id}
+        className="py-2 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] last:border-b-0"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {slot.thumbnailDataUrl && (
+            <img
+              src={slot.thumbnailDataUrl}
+              alt={label}
+              className="w-11 h-8 rounded object-cover border border-[var(--border-hairline)] shrink-0 bg-black"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {slot.saveType === 'state' && (
+                <span className="px-1.5 py-0.5 rounded bg-[#181A20] border border-[var(--border-hairline)] text-[9px] font-semibold text-[#F97316] shrink-0">
+                  S{slot.slotNumber}
+                </span>
+              )}
+              <span className="font-medium text-[#F4F4F5] truncate text-[12px]">{label}</span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[#71717A] tabular-nums">
+              <span>{formatByteSize(slot.byteSize)}</span>
+              <span>·</span>
+              <span>
+                {new Date(slot.updatedAt).toLocaleTimeString([], {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+              </span>
+              <span>·</span>
+              <span className={isSynced ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
+                {isSynced ? 'Cloud' : 'Local'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {!isSynced && (
+            <button
+              type="button"
+              disabled={isBusySync}
+              onClick={() => void handleSyncSlotToCloud(slot)}
+              title="Push save to Cloud Vault"
+              aria-label={`Sync ${label} to cloud`}
+              className="px-1.5 py-1 rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/20 text-[#F59E0B] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            >
+              {isBusySync ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" strokeWidth={1.5} />
+              ) : (
+                <CloudUpload className="w-2.5 h-2.5" strokeWidth={1.5} />
+              )}
+              {!compact && <span>Sync</span>}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setMobileDrawerOpen(false)}
-            aria-label="Close console deck drawer"
-            className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[#24272E] text-neutral-400 cursor-pointer"
+            disabled={!coreReady || isBusyLoad}
+            onClick={() => void handleLoadSlot(slot)}
+            className="px-2 py-1 rounded bg-[#22C55E] hover:bg-[#16A34A] text-[#08090B] text-[10px] font-semibold disabled:opacity-45 cursor-pointer tactile-press inline-flex items-center gap-1"
           >
-            <X className="w-4 h-4" />
+            {isBusyLoad && <Loader2 className="w-2.5 h-2.5 animate-spin" strokeWidth={1.5} />}
+            <span>Load</span>
           </button>
+          <button
+            type="button"
+            disabled={isBusyShare}
+            onClick={() => void handleShareCheckpoint(slot)}
+            aria-label="Share checkpoint"
+            title="Share Jump-In Checkpoint"
+            className="p-1 text-[#A1A1AA] hover:text-[#F97316] disabled:opacity-45 cursor-pointer"
+          >
+            {isBusyShare ? (
+              <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.5} />
+            ) : (
+              <Share2 className="w-3 h-3" strokeWidth={1.5} />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportSave(slot)}
+            aria-label="Download save"
+            title="Download save file"
+            className="p-1 text-[#A1A1AA] hover:text-white cursor-pointer"
+          >
+            <Download className="w-3 h-3" strokeWidth={1.5} />
+          </button>
+          {compact ? (
+            <button
+              type="button"
+              onClick={() => void handleDeleteSlot(slot)}
+              aria-label="Delete save"
+              className="p-1 text-[#71717A] hover:text-[#EF4444] cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" strokeWidth={1.5} />
+            </button>
+          ) : (
+            <HoldButton
+              size="sm"
+              holdTime={900}
+              radius={8}
+              backgroundColor="#181A20"
+              fillColor="#EF4444"
+              textColor="#A1A1AA"
+              fillTextColor="#ffffff"
+              doneLabel="Deleted"
+              onHold={() => void handleDeleteSlot(slot)}
+            >
+              Del
+            </HoldButton>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderFoldableSavesManager = (compact = false) => (
+    <div className="space-y-3 text-xs">
+      {/* Cloud Sync Status Strip */}
+      <div className="rounded-lg border border-[var(--border-hairline)] bg-[#181A20] px-3 py-2 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                currentUser && unsyncedSaveCount === 0
+                  ? 'bg-[#22C55E]'
+                  : currentUser
+                  ? 'bg-[#F59E0B]'
+                  : 'bg-[#71717A]'
+              }`}
+            />
+            <span className="font-semibold text-[#F4F4F5] truncate">
+              {currentUser
+                ? unsyncedSaveCount === 0
+                  ? 'Cloud Synced'
+                  : `${unsyncedSaveCount} Pending Sync`
+                : 'Local Vault'}
+            </span>
+          </div>
+          <div className="text-[10px] text-[#71717A] mt-0.5 truncate">
+            {currentUser
+              ? lastAutoSyncAt
+                ? `Last sync ${lastAutoSyncAt} · ${saves.length} saves`
+                : `${saves.length} save${saves.length === 1 ? '' : 's'} tracked`
+              : 'Sign in to sync saves across devices'}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {currentUser ? (
+            <button
+              type="button"
+              disabled={syncingAllSaves}
+              onClick={() => void handleSyncAllLocalSaves()}
+              className="px-2.5 py-1 rounded-md border border-[var(--border-hairline)] bg-[#101114] hover:border-[#22C55E] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3 h-3 text-[#22C55E] ${syncingAllSaves ? 'animate-spin' : ''}`}
+                strokeWidth={1.5}
+              />
+              <span>{unsyncedSaveCount > 0 ? 'Sync All' : 'Refresh'}</span>
+            </button>
+          ) : (
+            onNavigate && (
+              <button
+                type="button"
+                onClick={() => void handleExitWithAutoSave('/login')}
+                className="px-2.5 py-1 rounded-md bg-[#F97316] text-[#08090B] text-[10px] font-semibold cursor-pointer"
+              >
+                Sign In
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {/* Quick Create & Import Controls */}
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={slotLabelInput}
+            onChange={(e) => setSlotLabelInput(e.target.value)}
+            placeholder="Label (optional, e.g. Boss)"
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#181A20] border border-[var(--border-hairline)] text-white text-[11px]"
+          />
+          <button
+            type="button"
+            disabled={!coreReady || savingNow}
+            onClick={() => void handleQuickSave(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-[11px] font-semibold disabled:opacity-45 cursor-pointer tactile-press shrink-0"
+          >
+            {savingNow ? 'Saving...' : 'Quick Save'}
+          </button>
+          <button
+            type="button"
+            disabled={!coreReady || savingNow}
+            onClick={() => void handleSaveNewSlot()}
+            title="Save to next open slot (S2-S9)"
+            className="px-2 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#F97316] text-[#F4F4F5] text-[11px] font-semibold disabled:opacity-45 cursor-pointer inline-flex items-center gap-1 shrink-0"
+          >
+            <Plus className="w-3 h-3 text-[#F97316]" strokeWidth={1.5} />
+            <span>Slot</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!coreReady || savingNow}
+            onClick={() => void handleManualSyncSram()}
+            className="flex-1 py-1.5 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#22C55E] text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <HardDrive className="w-3 h-3 text-[#22C55E]" strokeWidth={1.5} />
+            <span>Sync SRAM</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => saveFileInputRef.current?.click()}
+            className="py-1.5 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#F97316] text-[11px] inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Upload className="w-3 h-3" strokeWidth={1.5} />
+            <span>Import .sav</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Foldable Accordion Sections */}
+      {loadingSaves ? (
+        <div className="space-y-2 py-1">
+          <div className="h-12 rounded-lg skeleton-shimmer" />
+          <div className="h-12 rounded-lg skeleton-shimmer" />
+        </div>
+      ) : saves.length === 0 && backups.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center text-[11px] text-[#71717A] space-y-1">
+          <p className="text-[#A1A1AA] font-medium">No saves for {rom.title} yet</p>
+          <p>Hit Quick Save or + Slot anytime while playing to store states in your vault.</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {/* 1. Save States */}
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[#14161C] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSaveGroupsOpen((p) => ({ ...p, states: !p.states }))}
+              aria-expanded={saveGroupsOpen.states}
+              className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#181A20] hover:bg-[#1E2129] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[11px] text-[#F4F4F5]">
+                {saveGroupsOpen.states ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#F97316]" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA]" strokeWidth={1.5} />
+                )}
+                <span>Save States</span>
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#101114] text-[10px] text-[#A1A1AA] tabular-nums">
+                {stateSaves.length}
+              </span>
+            </button>
+            {saveGroupsOpen.states && (
+              <div className="px-3 py-1">
+                {stateSaves.length === 0 ? (
+                  <p className="py-2.5 text-[11px] text-[#71717A]">
+                    No manual state snapshots yet.
+                  </p>
+                ) : (
+                  stateSaves.map((slot) => renderSaveRow(slot, compact))
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. In-Game SRAM */}
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[#14161C] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSaveGroupsOpen((p) => ({ ...p, sram: !p.sram }))}
+              aria-expanded={saveGroupsOpen.sram}
+              className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#181A20] hover:bg-[#1E2129] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[11px] text-[#F4F4F5]">
+                {saveGroupsOpen.sram ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA]" strokeWidth={1.5} />
+                )}
+                <span>In-Game Saves (SRAM)</span>
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#101114] text-[10px] text-[#A1A1AA] tabular-nums">
+                {sramSaves.length}
+              </span>
+            </button>
+            {saveGroupsOpen.sram && (
+              <div className="px-3 py-1">
+                {sramSaves.length === 0 ? (
+                  <p className="py-2.5 text-[11px] text-[#71717A]">
+                    Save inside the game menu or click Sync SRAM to capture battery memory.
+                  </p>
+                ) : (
+                  sramSaves.map((slot) => renderSaveRow(slot, compact))
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Auto-Saves & Backups */}
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[#14161C] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSaveGroupsOpen((p) => ({ ...p, auto: !p.auto }))}
+              aria-expanded={saveGroupsOpen.auto}
+              className="w-full px-3 py-2 flex items-center justify-between text-left bg-[#181A20] hover:bg-[#1E2129] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[11px] text-[#F4F4F5]">
+                {saveGroupsOpen.auto ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#F97316]" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA]" strokeWidth={1.5} />
+                )}
+                <Clock className="w-3 h-3 text-[#71717A]" strokeWidth={1.5} />
+                <span>Auto-Saves &amp; Backups</span>
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#101114] text-[10px] text-[#A1A1AA] tabular-nums">
+                {autoSaves.length + backups.length}
+              </span>
+            </button>
+            {saveGroupsOpen.auto && (
+              <div className="px-3 py-1">
+                {autoSaves.length === 0 && backups.length === 0 ? (
+                  <p className="py-2.5 text-[11px] text-[#71717A]">
+                    No auto-saves or overwritten slot backups archived yet.
+                  </p>
+                ) : (
+                  <>
+                    {autoSaves.map((slot) => renderSaveRow(slot, compact))}
+                    {backups.map((bak) => (
+                      <div
+                        key={bak.id}
+                        className="py-2 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] last:border-b-0"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[11px] text-[#F4F4F5] truncate">
+                            <History className="w-3 h-3 text-[#A1A1AA] shrink-0" strokeWidth={1.5} />
+                            <span className="truncate">{bak.slotLabel}</span>
+                          </div>
+                          <div className="text-[10px] text-[#71717A] tabular-nums">
+                            Backup · {formatByteSize(bak.byteSize)} ·{' '}
+                            {new Date(bak.backedUpAt).toLocaleTimeString([], {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreBackup(bak)}
+                          className="px-2 py-1 rounded border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#22C55E] text-[#22C55E] text-[10px] font-semibold cursor-pointer shrink-0"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // Focused Right-Side Command Rail (Saves | Couch Play | Soul Link | Cloud ROMs) - Flat hairline layout
+  const commandRailContent = (
+    <div className="flex flex-col h-full bg-[#101114] text-[#F4F4F5]">
+      <div className="px-4 py-3 border-b border-[var(--border-hairline)] space-y-2.5 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-display text-sm font-bold tracking-tight">Command Rail</span>
+          <div className="flex items-center gap-1.5">
+            {activePartyCode && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#22C55E]/15 text-[#22C55E] text-[10px]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                {activePartyCode}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(false)}
+              aria-label="Close command rail"
+              className="md:hidden min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-[#22252E] text-[#A1A1AA] cursor-pointer"
+            >
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
         </div>
 
         <div
           role="tablist"
-          aria-label="Console deck sections"
-          className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#111214] border border-[#24272E]"
+          aria-label="Command rail tabs"
+          className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#181A20] border border-[var(--border-hairline)]"
         >
           {(
             [
               { id: 'saves', label: `Saves (${saves.length})` },
-              { id: 'cheats', label: `Cheats (${activeCheatCount})` },
-              { id: 'xray', label: 'X-Ray RAM' },
-              { id: 'soullink', label: pokemonProfile.isPokemon ? 'Soul Link ●' : 'Soul Link' },
-              { id: 'party', label: activePartyCode ? `Party (${activePartyCode})` : 'Party P2P' },
-              { id: 'settings', label: 'Hardware' },
+              { id: 'couch', label: activePartyCode ? `Couch (${partyMembers.length})` : 'Couch' },
+              { id: 'soullink', label: 'Soul Link' },
+              { id: 'cloud', label: 'Vault' },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               role="tab"
-              aria-selected={activeTab === t.id}
-              onClick={() => setActiveTab(t.id)}
-              className={`py-1.5 px-1.5 min-h-[34px] rounded-md text-[11px] font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
-                activeTab === t.id
-                  ? 'bg-[#D4441F] text-white'
-                  : 'text-neutral-400 hover:text-white'
+              aria-selected={activeRailTab === t.id}
+              onClick={() => setActiveRailTab(t.id)}
+              className={`py-1.5 px-1.5 min-h-[32px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap truncate cursor-pointer tactile-press ${
+                activeRailTab === t.id
+                  ? 'bg-[#F97316] text-[#08090B]'
+                  : 'text-[#A1A1AA] hover:text-white'
               }`}
             >
               {t.label}
@@ -1684,380 +2211,11 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {activeTab === 'saves' && (
-          <div className="space-y-4">
-            {/* Live Auto-Sync Status */}
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 flex items-start gap-2.5">
-              <Cloud className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <div className="text-[11px] leading-relaxed text-neutral-200">
-                <div className="font-semibold text-emerald-300">
-                  {coreReady
-                    ? lastAutoSyncAt
-                      ? `Auto-Save Active · Synced ${lastAutoSyncAt}`
-                      : 'Auto-Save Active'
-                    : 'Preparing Auto-Save Bridge...'}
-                </div>
-                <p className="text-neutral-400 mt-0.5">
-                  Saving inside the game automatically syncs to your alawiEMU Cloud Save Vault and restores when you return on any device.
-                </p>
-              </div>
-            </div>
-
-            {/* Instant One-Click Save Controls */}
-            {sys.id !== '3ds' && (
-              <div className="rounded-lg border border-[#2B2F36] bg-[#141619] p-3.5 space-y-2.5">
-                <label htmlFor="save-slot-label" className="block text-xs font-medium text-neutral-300">
-                  Slot Label <span className="text-neutral-500 font-normal">(optional)</span>
-                </label>
-                <input
-                  id="save-slot-label"
-                  type="text"
-                  value={slotLabelInput}
-                  onChange={(e) => setSlotLabelInput(e.target.value)}
-                  maxLength={60}
-                  placeholder="e.g. Before Elite Four, Boss Room"
-                  className="w-full px-3 py-2 min-h-[38px] rounded-lg bg-[#111214] border border-[#2B2F36] text-xs text-white focus:border-[#D4441F] focus:outline-none"
-                />
-
-                <TactileButton
-                  type="button"
-                  disabled={!coreReady || savingNow}
-                  onClick={() => handleQuickSave(true)}
-                  className="w-full py-2.5 px-4 min-h-[44px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  {savingNow ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : justSaved ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <Save className="w-4 h-4" />
-                  )}
-                  <span>
-                    {savingNow
-                      ? 'Saving to Cloud...'
-                      : justSaved
-                      ? 'Saved to Cloud Vault!'
-                      : slotLabelInput.trim()
-                      ? `Save State "${slotLabelInput.trim().slice(0, 18)}"`
-                      : 'Save State to Cloud Now'}
-                  </span>
-                </TactileButton>
-
-                <button
-                  type="button"
-                  disabled={!coreReady || savingNow}
-                  onClick={handleManualSyncSram}
-                  className="w-full py-2 px-3 min-h-[38px] rounded-lg border border-[#2B2F36] hover:border-[#7C9A7A] bg-[#111214] disabled:opacity-50 text-xs font-medium text-neutral-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <HardDrive className="w-3.5 h-3.5 text-[#7C9A7A]" />
-                  <span>Sync In-Game Battery Save Now</span>
-                </button>
-              </div>
-            )}
-
-            {/* Saved Slots List with One-Click Load */}
-            {saves.length === 0 ? (
-              <div className="rounded-lg border border-[#24272E] bg-[#141619] p-5 text-center space-y-2">
-                <Cloud className="w-5 h-5 text-neutral-500 mx-auto" />
-                <p className="text-xs text-neutral-400">
-                  No saves for this cartridge yet. Click <span className="text-white font-medium">Save State to Cloud Now</span> above, or save normally inside the game.
-                </p>
-              </div>
-            ) : (
-              <ul className="space-y-2.5">
-                {saves.map((slot) => {
-                  const typeLabel =
-                    slot.saveType === 'sram'
-                      ? 'In-Game Save'
-                      : slot.saveType === 'autosave'
-                      ? 'Auto-Save'
-                      : 'Save State';
-                  const isLoadingThis = loadingSlotId === slot.id;
-                  return (
-                    <li
-                      key={slot.id}
-                      className="rounded-lg border border-[#2B2F36] bg-[#141619] p-3 space-y-2.5"
-                    >
-                      <div className="flex items-start gap-2.5">
-                        {slot.thumbnailDataUrl && (
-                          <img
-                            src={slot.thumbnailDataUrl}
-                            alt={slot.slotLabel || `Slot ${slot.slotNumber}`}
-                            className="w-16 h-12 rounded object-cover border border-[#2B2F36] bg-black shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[#F4F4F5] truncate">
-                              {slot.slotLabel || (slot.saveType === 'sram' ? 'In-Game Save' : `Slot 0${slot.slotNumber}`)}
-                            </span>
-                            <span
-                              className={`text-[11px] font-mono shrink-0 ${
-                                slot.syncStatus === 'synced' ? 'text-emerald-400' : 'text-amber-400'
-                              }`}
-                            >
-                              {slot.syncStatus === 'synced' ? 'Cloud' : 'Local'}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] font-mono text-neutral-400">
-                            {typeLabel} · {formatByteSize(slot.byteSize)}
-                          </div>
-                          <div className="text-[10px] font-mono text-neutral-500 tabular-nums">
-                            {new Date(slot.updatedAt).toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 pt-0.5">
-                        {sys.id !== '3ds' && (
-                          <button
-                            type="button"
-                            disabled={!coreReady || !slot.payloadBase64 || isLoadingThis}
-                            onClick={() => handleLoadSlot(slot)}
-                            className="flex-1 py-1.5 px-2.5 min-h-[36px] rounded-md bg-[#7C9A7A] hover:bg-[#6E8B6C] disabled:opacity-45 text-[#111214] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            {isLoadingThis ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                            )}
-                            <span>{isLoadingThis ? 'Loading...' : 'Load'}</span>
-                          </button>
-                        )}
-                        {(slot.saveType === 'state' || slot.saveType === 'autosave') &&
-                          slot.payloadBase64 && (
-                            <button
-                              type="button"
-                              disabled={sharingSlotId === slot.id}
-                              onClick={() => void handleShareCheckpoint(slot)}
-                              aria-label="Share Jump-In Checkpoint to Community"
-                              title="Share Jump-In Checkpoint to Community"
-                              className="min-w-[36px] min-h-[36px] rounded-md bg-[#24272E] hover:bg-[#D4441F] text-neutral-200 hover:text-white flex items-center justify-center cursor-pointer"
-                            >
-                              {sharingSlotId === slot.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Share2 className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        <button
-                          type="button"
-                          onClick={() => handleExportSave(slot)}
-                          aria-label={`Download ${slot.slotLabel || `Slot ${slot.slotNumber}`}`}
-                          title="Download backup file"
-                          className="min-w-[36px] min-h-[36px] rounded-md bg-[#24272E] hover:bg-[#323741] text-neutral-200 flex items-center justify-center cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSlot(slot)}
-                          aria-label={`Delete ${slot.slotLabel || `Slot ${slot.slotNumber}`}`}
-                          title="Delete save"
-                          className="min-w-[36px] min-h-[36px] rounded-md border border-[#2B2F36] hover:border-red-500/60 hover:text-red-400 flex items-center justify-center text-neutral-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-
-            {/* Optional Advanced Import for External .sav / .state Files */}
-            <div className="pt-2 border-t border-[#24272E]">
-              <button
-                type="button"
-                onClick={() => setShowManualUpload((v) => !v)}
-                className="w-full flex items-center justify-between py-1.5 text-xs text-neutral-400 hover:text-neutral-200 cursor-pointer"
-              >
-                <span>Import external .sav / .state file</span>
-                {showManualUpload ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-              {showManualUpload && (
-                <button
-                  type="button"
-                  onClick={() => saveFileInputRef.current?.click()}
-                  className="mt-2 w-full py-2.5 px-3 min-h-[40px] rounded-lg border border-dashed border-[#3A3F4A] hover:border-[#D4441F] bg-[#141619] text-xs font-medium text-neutral-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#FF7A52]" />
-                  <span>Choose .sav / .srm / .state File</span>
-                </button>
-              )}
-            </div>
-          </div>
+      <div className="flex-1 overflow-y-auto px-4 py-2">
+        {activeRailTab === 'saves' && (
+          <div className="py-1">{renderFoldableSavesManager(false)}</div>
         )}
-
-        {activeTab === 'cheats' && (
-          <div className="space-y-5">
-            <div className="space-y-2.5">
-              {cheats.length === 0 ? (
-                <p className="text-xs text-neutral-400 rounded-lg border border-[#24272E] bg-[#141619] p-4">
-                  No cheats saved for this cartridge yet. Add Action Replay, GameShark, CWCheat, or Game Genie codes below.
-                </p>
-              ) : (
-                cheats.map((cheat) => (
-                  <div
-                    key={cheat.id}
-                    className="rounded-lg border border-[#2B2F36] bg-[#141619] p-3 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-[#F4F4F5]">{cheat.name}</div>
-                      <div className="mt-0.5 font-mono text-[11px] text-neutral-400 break-all">
-                        {cheat.codeValue}
-                      </div>
-                      <div className="mt-1 text-[11px] text-neutral-500">{cheat.codeFormat}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={cheat.enabled}
-                        aria-label={`Toggle ${cheat.name}`}
-                        onClick={() => handleToggleCheat(cheat)}
-                        className={`px-3 py-1.5 min-h-[36px] rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                          cheat.enabled
-                            ? 'bg-[#7C9A7A] text-[#111214] font-semibold'
-                            : 'bg-[#24272E] text-neutral-400 hover:text-white'
-                        }`}
-                      >
-                        {cheat.enabled ? 'Active' : 'Off'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCheat(cheat.id)}
-                        aria-label={`Delete cheat ${cheat.name}`}
-                        className="min-w-[36px] min-h-[36px] rounded-md hover:bg-red-500/10 text-neutral-500 hover:text-red-400 flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <form onSubmit={handleAddCheat} className="pt-4 border-t border-[#24272E] space-y-3">
-              <h3 className="text-xs font-semibold text-neutral-300">Add Cheat Code</h3>
-
-              <div>
-                <label htmlFor="cheat-name" className="block text-xs text-neutral-400 mb-1">
-                  Description
-                </label>
-                <input
-                  id="cheat-name"
-                  type="text"
-                  value={newCheatName}
-                  onChange={(e) => setNewCheatName(e.target.value)}
-                  placeholder="e.g. Max Coins"
-                  className="w-full px-3 py-2 min-h-[40px] rounded-lg bg-[#111214] border border-[#2B2F36] text-xs text-white focus:border-[#D4441F] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="cheat-format" className="block text-xs text-neutral-400 mb-1">
-                  Code Format
-                </label>
-                <select
-                  id="cheat-format"
-                  value={newCheatFormat}
-                  onChange={(e) => setNewCheatFormat(e.target.value as CheatFormat)}
-                  className="w-full px-3 py-2 min-h-[40px] rounded-lg bg-[#111214] border border-[#2B2F36] text-xs text-white focus:border-[#D4441F] focus:outline-none"
-                >
-                  <option value="action-replay">Action Replay (DS / GBA)</option>
-                  <option value="gameshark">GameShark (GBA / N64 / PS1)</option>
-                  <option value="cwcheat">CWCheat (PSP)</option>
-                  <option value="game-genie">Game Genie (SNES / NES / GB)</option>
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="cheat-value" className="block text-xs text-neutral-400 mb-1">
-                  Hex Code
-                </label>
-                <textarea
-                  id="cheat-value"
-                  rows={2}
-                  value={newCheatCode}
-                  onChange={(e) => setNewCheatCode(e.target.value)}
-                  placeholder={
-                    newCheatFormat === 'cwcheat'
-                      ? '_L 0x20001234 0x000003E7'
-                      : newCheatFormat === 'game-genie'
-                      ? '7E00-01FF'
-                      : '0202450C 000003E7'
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-[#111214] border border-[#2B2F36] font-mono text-xs text-white focus:border-[#D4441F] focus:outline-none"
-                />
-              </div>
-
-              {cheatError && (
-                <p role="alert" className="text-xs text-red-400">
-                  {cheatError}
-                </p>
-              )}
-
-              <TactileButton
-                type="submit"
-                disabled={submittingCheat}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 min-h-[42px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{submittingCheat ? 'Validating...' : 'Validate & Save Cheat'}</span>
-              </TactileButton>
-            </form>
-          </div>
-        )}
-
-        {activeTab === 'xray' && (
-          <RamXRayPanel
-            coreReady={coreReady}
-            candidates={ramCandidates}
-            totalMatches={ramTotalMatches}
-            heapLength={ramHeapLength}
-            scanning={ramScanning}
-            frozenEntries={frozenRam}
-            onRunScan={handleRunRamScan}
-            onResetScan={() => {
-              setRamCandidates([]);
-              setRamTotalMatches(0);
-            }}
-            onWriteAddress={handleWriteRam}
-            onToggleFreeze={handleToggleFreezeRam}
-            onPublishCode={handlePublishRamCode}
-          />
-        )}
-
-        {activeTab === 'soullink' && (
-          <SoulLinkPanel
-            romTitle={rom.title}
-            romHash={rom.romHash}
-            systemId={rom.systemId}
-            currentUser={currentUser}
-            liveParty={liveParty}
-            partnerParty={partnerParty}
-            roomCode={activePartyCode}
-            faintBanner={faintBanner}
-            onDismissFaintBanner={() => setFaintBanner(null)}
-            onBroadcastFaint={(monName, routeName) => {
-              void partySessionRef.current?.sendSoulLinkEvent('faint-alert', {
-                pokemonName: monName,
-                routeName,
-              });
-              flashStatus(`Soul Link Faint recorded: ${monName} (${routeName}).`);
-            }}
-            onSoulLinkUpdated={onSoulLinkUpdated}
-          />
-        )}
-
-        {activeTab === 'party' && (
+        {activeRailTab === 'couch' && (
           <PartyCoopPanel
             romTitle={rom.title}
             romHash={rom.romHash}
@@ -2069,12 +2227,23 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
             onToggleCrowdInterference={setAllowCrowdInterference}
             onAttachHostCanvasStream={handleCaptureHostCanvasStream}
             onP2InputReceived={(keyIndex, pressed) => {
-              postToEmulator({ type: 'alawi:cmd-p2-input', keyIndex, pressed });
+              engine.sendPortInput(2, keyIndex, pressed);
             }}
+            onPortInputReceived={(port, keyIndex, pressed) => {
+              engine.sendPortInput(port, keyIndex, pressed);
+            }}
+            onRemoteStreamsChange={(streams, members) => {
+              setWatchedStreams(streams);
+              setPartyMembers(members);
+            }}
+            onPartnerPartyReceived={(party) => setPartnerParty(party)}
             onCrowdModifierReceived={handleCrowdModifier}
             onSoulLinkFaintReceived={(monName, routeName, senderName) => {
-              setFaintBanner(`${senderName} lost ${monName} on ${routeName}! Box your linked partner.`);
-              setActiveTab('soullink');
+              setFaintBanner(`${senderName} lost ${monName} on ${routeName}. Box linked partner.`);
+              setActiveRailTab('soullink');
+            }}
+            onSoulLinkEncountersReceived={(encounters) => {
+              setSyncedSoulLinkEncounters(encounters);
             }}
             onPartyConnected={(code, session) => {
               setActivePartyCode(code);
@@ -2083,102 +2252,185 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
             }}
             onPartyDisconnected={() => {
               setActivePartyCode('');
+              setWatchedStreams(new Map());
+              setPartyMembers([]);
               partySessionRef.current = null;
             }}
           />
         )}
 
-        {activeTab === 'settings' && (
-          <div className="space-y-5 text-xs">
-            <div className="space-y-2">
-              <div className="font-semibold text-neutral-200">Hardware Performance Profile</div>
-              <div className="grid grid-cols-1 gap-2">
-                {(['low-end', 'balanced', 'crisp'] as PerformancePreset[]).map((p) => {
-                  const cfg = getPerformancePresetConfig(p);
-                  const active = performancePreset === p;
+        {activeRailTab === 'soullink' && (
+          <SoulLinkPanel
+            romTitle={rom.title}
+            romHash={rom.romHash}
+            systemId={rom.systemId}
+            currentUser={currentUser}
+            liveParty={liveParty}
+            partnerParty={partnerParty}
+            roomCode={activePartyCode}
+            faintBanner={faintBanner}
+            ramStatus={ramStatus}
+            externalEncounters={syncedSoulLinkEncounters}
+            partnerConnected={partyMembers.length > 1}
+            onDismissFaintBanner={() => setFaintBanner(null)}
+            onBroadcastFaint={(monName, routeName) => {
+              void partySessionRef.current?.sendSoulLinkEvent('faint-alert', {
+                pokemonName: monName,
+                routeName,
+              });
+              flashStatus(`Soul Link faint recorded: ${monName} (${routeName}).`);
+            }}
+            onBroadcastEncounters={(next) => {
+              void partySessionRef.current?.sendSoulLinkEvent('encounters-sync', next);
+            }}
+            onSoulLinkUpdated={onSoulLinkUpdated}
+          />
+        )}
+
+        {activeRailTab === 'cloud' && (
+          <div className="divide-y divide-[var(--border-hairline)] text-xs">
+            {/* Storage Quota Meter */}
+            <div className="py-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#F4F4F5] flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.5} />
+                  <span>Cloud ROM Quota</span>
+                </span>
+                <span className="text-[11px] text-[#A1A1AA] tabular-nums">
+                  {(cloudQuotaBytesUsed / (1024 * 1024)).toFixed(1)} / 250 MB
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-[#181A20] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    cloudQuotaPct >= 90 ? 'bg-[#EF4444]' : 'bg-[#F97316]'
+                  }`}
+                  style={{ width: `${cloudQuotaPct}%` }}
+                />
+              </div>
+              {onTriggerRomUpload && (
+                <button
+                  type="button"
+                  onClick={onTriggerRomUpload}
+                  className="w-full py-2 px-3 rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] font-semibold flex items-center justify-center gap-1.5 cursor-pointer tactile-press"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>Insert ROM</span>
+                </button>
+              )}
+            </div>
+
+            {/* Flat Hairline ROM Rows with React Bits AnimatedList + HoldButton delete */}
+            {roms.length === 0 ? (
+              <div className="py-6 text-center text-[#71717A] space-y-2">
+                <p>No additional cartridges in your vault yet.</p>
+              </div>
+            ) : (
+              <AnimatedList
+                items={roms.map((item) => ({
+                  id: item.id,
+                  title: item.title,
+                  rom: item,
+                }))}
+                theme="dark"
+                frame={false}
+                width="100%"
+                maxHeight={400}
+                radius={10}
+                gap={6}
+                accentColor="#F97316"
+                animation={performancePreset === 'low-end' ? 'none' : 'pop'}
+                enableArrowNavigation={false}
+                onItemSelect={(entry) => {
+                  const target = (entry as { rom: RomEntry }).rom;
+                  if (target && target.id !== rom.id && onLaunchRom) {
+                    onLaunchRom(target);
+                  }
+                }}
+                renderItem={(entry) => {
+                  const item = (entry as { rom: RomEntry }).rom;
+                  const isCurrent = item.id === rom.id;
+                  const isSyncing = syncingRomId === item.id;
+                  const sysLabel = CONSOLE_SYSTEMS[item.systemId]?.shortName ?? item.systemId;
                   return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => onChangePreset(p)}
-                      className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                        active
-                          ? 'border-[#D4441F] bg-[#D4441F]/10'
-                          : 'border-[#2B2F36] bg-[#141619] hover:border-[#3E4450]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-medium text-[#F4F4F5]">
-                        <span>{cfg.label}</span>
-                        {active && <Check className="w-3.5 h-3.5 text-[#FF7A52]" />}
+                    <div className="w-full py-1 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              item.cloudSyncStatus === 'synced'
+                                ? 'bg-[#22C55E]'
+                                : item.cloudSyncStatus === 'cloud-only'
+                                ? 'bg-[#F97316]'
+                                : 'bg-[#71717A]'
+                            }`}
+                          />
+                          <span className="font-medium text-[#F4F4F5] truncate">{item.title}</span>
+                          {isCurrent && (
+                            <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-[#22C55E]/15 text-[#22C55E]">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[#71717A] tabular-nums">
+                          {sysLabel} · {formatByteSize(item.fileSizeBytes)} ·{' '}
+                          {item.cloudSyncStatus === 'synced'
+                            ? 'Cached + Cloud'
+                            : item.cloudSyncStatus === 'cloud-only'
+                            ? 'Cloud Chunked'
+                            : 'Local Only'}
+                        </div>
                       </div>
-                      <p className="mt-1 text-[11px] text-neutral-400">{cfg.description}</p>
-                    </button>
+
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {!isCurrent && onLaunchRom && (
+                          <button
+                            type="button"
+                            onClick={() => onLaunchRom(item)}
+                            className="px-2 py-1 rounded bg-[#22252E] hover:bg-[#F97316] hover:text-[#08090B] text-[10px] font-semibold cursor-pointer tactile-press"
+                          >
+                            Load
+                          </button>
+                        )}
+                        {item.cloudSyncStatus === 'local' && onSyncRomToCloud && (
+                          <button
+                            type="button"
+                            disabled={isSyncing}
+                            onClick={() => onSyncRomToCloud(item)}
+                            aria-label={`Upload ${item.title} to Cloud`}
+                            className="p-1.5 rounded border border-[var(--border-hairline)] hover:border-[#22C55E] text-[#A1A1AA] hover:text-[#22C55E] cursor-pointer"
+                          >
+                            {isSyncing ? (
+                              <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.5} />
+                            ) : (
+                              <CloudUpload className="w-3 h-3" strokeWidth={1.5} />
+                            )}
+                          </button>
+                        )}
+                        {!isCurrent && onDeleteRom && (
+                          <HoldButton
+                            size="sm"
+                            holdTime={1000}
+                            radius={8}
+                            backgroundColor="#181A20"
+                            fillColor="#EF4444"
+                            textColor="#A1A1AA"
+                            fillTextColor="#ffffff"
+                            doneLabel="Removed"
+                            onHold={() => onDeleteRom(item)}
+                          >
+                            Hold Del
+                          </HoldButton>
+                        )}
+                      </div>
+                    </div>
                   );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-3 border-t border-[#24272E]">
-              <div className="font-semibold text-neutral-200">Aspect Ratio</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {(['native', '4:3', '16:9', 'stretch'] as AspectMode[]).map((ratio) => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    onClick={() => setAspectMode(ratio)}
-                    className={`py-2 px-1.5 min-h-[36px] rounded-lg border text-[11px] font-medium capitalize cursor-pointer ${
-                      aspectMode === ratio
-                        ? 'border-[#D4441F] bg-[#D4441F] text-white'
-                        : 'border-[#2B2F36] bg-[#141619] text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    {ratio}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-3 border-t border-[#24272E]">
-              <div className="font-semibold text-neutral-200">Display Filter</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['clean', 'lcd', 'crt'] as ShaderMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setShader(mode)}
-                    className={`py-2 px-2 min-h-[38px] rounded-lg border text-xs font-medium capitalize cursor-pointer ${
-                      shader === mode
-                        ? 'border-[#D4441F] bg-[#D4441F] text-white'
-                        : 'border-[#2B2F36] bg-[#141619] text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-[#24272E] space-y-2">
-              <div className="font-semibold text-neutral-200 flex items-center gap-1.5">
-                <Gamepad2 className="w-3.5 h-3.5 text-[#7C9A7A]" />
-                <span>Controller Status</span>
-              </div>
-              <p className="text-[11px] text-neutral-400">
-                {connectedGamepad
-                  ? `Connected: ${connectedGamepad}`
-                  : 'Connect any USB or Bluetooth controller, or use built-in touch and keyboard controls.'}
-              </p>
-            </div>
-
-            <div className="pt-3 border-t border-[#24272E] space-y-1.5">
-              <div className="font-semibold text-neutral-200 flex items-center gap-1.5">
-                <Keyboard className="w-3.5 h-3.5 text-[#7C9A7A]" />
-                <span>Quick Keyboard Controls</span>
-              </div>
-              <p className="text-[11px] text-neutral-400 font-mono">
-                Arrow Keys: D-Pad · Z / X: A / B · Enter: Start · Shift: Select · Space: Fast Forward
-              </p>
-            </div>
+                }}
+              />
+            )}
           </div>
         )}
       </div>
@@ -2186,7 +2438,13 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   );
 
   return (
-    <div ref={stageWrapperRef} className="min-h-screen flex flex-col bg-[#111214] text-[#F4F4F5]">
+    <div
+      ref={stageWrapperRef}
+      style={{ touchAction: 'none' }}
+      className={`h-[100dvh] w-full overflow-hidden flex flex-col bg-[#08090B] text-[#F4F4F5] select-none ${
+        performancePreset === 'low-end' ? 'low-end-mode' : ''
+      } ${pseudoFullscreen ? 'fixed inset-0 z-50' : 'relative'}`}
+    >
       <input
         ref={saveFileInputRef}
         type="file"
@@ -2202,236 +2460,1045 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         }}
       />
 
-      <header className="h-14 px-3 sm:px-5 border-b border-[#24272E] bg-[#15171B] flex items-center justify-between gap-3 shrink-0">
+      {/* Slim 52px Spatial Top Command Bar (Desktop) */}
+      <header className="hidden md:flex h-[52px] px-4 border-b border-[var(--border-hairline)] bg-[#101114] items-center justify-between gap-4 shrink-0 z-30">
+        {/* Left: Geometric Emblem + Active Console & Cartridge Pill */}
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             disabled={exitingWithSave}
-            onClick={() => {
-              void handleBackWithAutoSave();
-            }}
+            onClick={() => void handleExitWithAutoSave()}
             aria-label="Save progress and return to library"
-            className="min-w-[40px] min-h-[40px] rounded-lg border border-[#2B2F36] hover:bg-[#21242A] disabled:opacity-60 flex items-center justify-center text-neutral-300 shrink-0 cursor-pointer"
+            className="w-8 h-8 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:bg-[#22252E] disabled:opacity-60 flex items-center justify-center text-[#A1A1AA] hover:text-white shrink-0 cursor-pointer tactile-press"
           >
             {exitingWithSave ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#FF7A52]" />
+              <Loader2 className="w-4 h-4 animate-spin text-[#F97316]" strokeWidth={1.5} />
             ) : (
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4" strokeWidth={1.5} />
             )}
           </button>
-          <div className="min-w-0">
-            <h1 className="font-display text-sm sm:text-base font-bold truncate">{rom.title}</h1>
-            <div className="text-[11px] font-mono text-neutral-400 tabular-nums truncate">
-              {sys.shortName} · Session {formattedSessionTimer}
-              {lastAutoSyncAt ? ` · Synced ${lastAutoSyncAt}` : coreReady ? ' · Auto-Save On' : ''}
-            </div>
+
+          <img
+            src={BRAND_ICON_SRC}
+            alt="alawiEMU mascot"
+            className="w-6 h-6 object-contain pixelated shrink-0"
+          />
+
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-[var(--border-hairline)] bg-[#181A20] min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                coreReady && !isPaused ? 'bg-[#22C55E]' : 'bg-[#F59E0B]'
+              }`}
+            />
+            <span className="text-[11px] font-semibold text-[#F97316] shrink-0">
+              {sys.shortName}
+            </span>
+            <span className="text-xs font-medium text-[#F4F4F5] truncate max-w-[200px]">
+              {rom.title}
+            </span>
+            <SessionTimer startMs={sessionStartMs} />
           </div>
+
+          <ChiptuneOscilloscope active={coreReady && !isPaused} samplesRef={audioSamplesRef} />
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <ChiptuneOscilloscope active={coreReady} samplesRef={audioSamplesRef} />
+        {/* Center: Segmented Spatial Mode Switcher */}
+        <nav
+          aria-label="Workspace modes"
+          className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-[#181A20] border border-[var(--border-hairline)] text-xs font-medium"
+        >
+          <span className="px-3 py-1 rounded-full bg-[#F97316] text-[#08090B] font-semibold">
+            Play Stage
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleExitWithAutoSave('/library')}
+            className="px-3 py-1 rounded-full text-[#A1A1AA] hover:text-white cursor-pointer"
+          >
+            Cloud Library
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExitWithAutoSave('/party')}
+            className="px-3 py-1 rounded-full text-[#A1A1AA] hover:text-white cursor-pointer"
+          >
+            Party Room
+          </button>
+        </nav>
+
+        {/* Right: Live Party Pill + Clean View + Insert ROM / Save Slot 1 */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRailOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-full border border-[var(--border-hairline)] bg-[#181A20] hover:bg-[#22252E] text-xs font-medium cursor-pointer tactile-press"
+          >
+            <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+            <span>{railOpen ? 'Hide Rail' : 'Party & Cloud'}</span>
+          </button>
 
           <button
             type="button"
-            onClick={() => setRexPipVisible((v) => !v)}
-            title={rexPipVisible ? 'Hide Rex PIP' : 'Show Rex PIP'}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 min-h-[38px] rounded-lg border text-xs font-mono cursor-pointer ${
-              rexPipVisible
-                ? 'border-[#7C9A7A]/60 bg-[#7C9A7A]/10 text-[#7C9A7A]'
-                : 'border-[#2B2F36] text-neutral-400 hover:text-white'
-            }`}
+            onClick={() => {
+              setShowCanvasHud((v) => !v);
+              setOpenPopover(null);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:bg-[#22252E] text-xs text-[#A1A1AA] hover:text-white cursor-pointer tactile-press"
           >
-            <span>{companionConfig.name || 'Rex'}</span>
+            {showCanvasHud ? (
+              <EyeOff className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : (
+              <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
+            <span>{showCanvasHud ? 'Clean View' : 'Show Controls'}</span>
           </button>
 
-          {sys.id !== '3ds' && (
-            <>
-              <TactileButton
-                type="button"
-                disabled={!coreReady || savingNow}
-                onClick={() => handleQuickSave(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-[#D4441F] hover:bg-[#BE3A18] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-              >
-                {savingNow ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : justSaved ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{savingNow ? 'Saving...' : justSaved ? 'Saved!' : 'Quick Save'}</span>
-              </TactileButton>
-
-              {latestLoadableState && (
-                <button
-                  type="button"
-                  disabled={!coreReady || loadingSlotId !== null}
-                  onClick={() => handleLoadSlot(latestLoadableState)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg border border-[#2B2F36] hover:border-[#7C9A7A] hover:bg-[#21242A] disabled:opacity-50 text-neutral-200 text-xs font-medium whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-[#7C9A7A]" />
-                  <span className="hidden sm:inline">Quick Load</span>
-                </button>
-              )}
-            </>
+          {onTriggerRomUpload && (
+            <TactileButton
+              type="button"
+              onClick={onTriggerRomUpload}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] text-xs font-semibold cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>Insert ROM</span>
+            </TactileButton>
           )}
-
-          <button
-            type="button"
-            onClick={() => setImmersiveMode((v) => !v)}
-            aria-label={immersiveMode ? 'Show console deck' : 'Enter immersive focus mode'}
-            className="hidden md:inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-[#2B2F36] hover:bg-[#21242A] text-xs text-neutral-300 cursor-pointer"
-          >
-            {immersiveMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span>{immersiveMode ? 'Show Deck' : 'Focus'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            aria-label="Toggle fullscreen"
-            className="hidden lg:flex min-w-[38px] min-h-[38px] rounded-lg border border-[#2B2F36] hover:bg-[#21242A] items-center justify-center text-neutral-300 cursor-pointer"
-          >
-            <Maximize2 className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMobileDrawerOpen(true)}
-            aria-label="Open saves, cheats, and hardware settings"
-            className="md:hidden inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-[#2B2F36] bg-[#191B1F] text-xs font-medium text-neutral-200 cursor-pointer"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Deck</span>
-          </button>
         </div>
       </header>
 
-      <div className="flex-1 flex flex-col md:flex-row min-h-0">
-        <div className="flex-1 flex flex-col items-center justify-center p-3 sm:p-6 bg-[#0E0F12] relative">
+      {/* Main Theater Stage + Focused Right Command Rail */}
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+        <div
+          ref={viewportAreaRef}
+          onPointerDown={() => setMobileHudVisible(true)}
+          className={`flex-1 min-w-0 min-h-0 flex flex-col items-center relative bg-[#08090B] overflow-hidden ${
+            isTouchDevice && isPortrait
+              ? 'justify-start pt-[calc(3.25rem+env(safe-area-inset-top))]'
+              : 'justify-center'
+          }`}
+          style={{
+            paddingLeft: 'env(safe-area-inset-left)',
+            paddingRight: 'env(safe-area-inset-right)',
+            paddingBottom: isTouchDevice && isPortrait ? 'env(safe-area-inset-bottom)' : undefined,
+          }}
+        >
+          {/* Static Subtle Console Glow behind viewport (zero GPU readback) */}
+          {performancePreset !== 'low-end' && coreReady && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-25"
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 48%, rgba(249, 115, 22, 0.22) 0%, rgba(8, 9, 11, 0) 68%)',
+              }}
+            />
+          )}
+
+          {/* Mobile Delta-Style Floating Safe-Area HUD */}
+          <div
+            className={`md:hidden fixed top-0 inset-x-0 z-30 pt-safe px-3 pointer-events-none flex items-center justify-between transition-opacity duration-200 ${
+              mobileHudVisible || !coreReady ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <div className="pointer-events-auto mt-2 flex items-center gap-1.5 liquid-glass rounded-full px-2 py-1">
+              <button
+                type="button"
+                disabled={exitingWithSave}
+                onClick={() => void handleExitWithAutoSave()}
+                aria-label="Save progress and return to library"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/90 hover:bg-white/15 cursor-pointer"
+              >
+                {exitingWithSave ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#F97316]" strokeWidth={1.5} />
+                ) : (
+                  <ArrowLeft className="w-4 h-4" strokeWidth={1.5} />
+                )}
+              </button>
+              <span className="max-w-[115px] truncate text-[11px] font-semibold text-[#F4F4F5] pr-1">
+                {rom.title}
+              </span>
+            </div>
+
+            <div className="pointer-events-auto mt-2 flex items-center gap-1 liquid-glass rounded-full px-1.5 py-1">
+              {sys.id !== '3ds' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!coreReady || savingNow}
+                    onClick={() => void handleQuickSave(false)}
+                    aria-label="Save Slot 1"
+                    className="w-8 h-8 rounded-full bg-[#F97316] text-[#08090B] flex items-center justify-center disabled:opacity-45 cursor-pointer"
+                  >
+                    {savingNow ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                    ) : justSaved ? (
+                      <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!coreReady}
+                    onClick={handleCycleFastForward}
+                    aria-label="Cycle fast-forward speed"
+                    className={`px-2 h-8 rounded-full text-[11px] font-semibold flex items-center gap-0.5 cursor-pointer disabled:opacity-45 ${
+                      fastForwardSpeed > 1 ? 'bg-white/20 text-[#F97316]' : 'text-white/85'
+                    }`}
+                  >
+                    <FastForward className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{fastForwardSpeed}x</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                aria-label={isFullscreen || pseudoFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/90 hover:bg-white/15 cursor-pointer"
+              >
+                {isFullscreen || pseudoFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Open party, saves, and settings"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/90 hover:bg-white/15 cursor-pointer"
+              >
+                <Settings2 className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+
           {statusMessage && (
             <div
               role="status"
               aria-live="polite"
-              className="absolute top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-lg bg-[#191B1F] border border-[#3A3F4A] text-xs font-medium text-[#F4F4F5] flex items-center gap-2 whitespace-nowrap max-w-[92vw] truncate"
+              className="liquid-glass absolute top-[calc(3.5rem+env(safe-area-inset-top))] md:top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full text-xs font-medium text-[#F4F4F5] flex items-center gap-2 whitespace-nowrap max-w-[92vw] truncate"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#FF7A52] shrink-0" />
+              <Sparkles className="w-3.5 h-3.5 text-[#F97316] shrink-0" strokeWidth={1.5} />
               <span className="truncate">{statusMessage}</span>
             </div>
           )}
 
+          {/* Hidden demo canvas host */}
+          <div ref={demoCanvasSlotRef} className="hidden" aria-hidden="true" />
+
           <CartridgeInsertFrame
             keyId={rom.id}
-            className="w-full flex-1 flex items-center justify-center min-h-[320px]"
+            className={`w-full h-full flex justify-center min-h-0 relative z-10 ${
+              isTouchDevice && isPortrait ? 'items-start pt-1' : 'items-center'
+            }`}
           >
             {sys.id === '3ds' ? (
-              <div className="max-w-lg rounded-xl border border-[#2B2F36] bg-[#191B1F] p-6 space-y-4">
+              <div className="max-w-lg mx-4 rounded-xl border border-[var(--border-hairline)] bg-[#181A20] p-6 space-y-4">
                 <div className="flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-5 h-5 text-[#F59E0B] shrink-0 mt-0.5" strokeWidth={1.5} />
                   <div>
                     <h2 className="font-display text-lg font-bold">
                       3DS Low-End Device Protection Notice
                     </h2>
-                    <p className="mt-1.5 text-sm text-neutral-400 leading-relaxed">
-                      alawiEMU parsed your Nintendo 3DS header (
-                      <span className="font-mono text-xs text-neutral-200">
-                        {rom.regionHint} · {rom.romHash.slice(0, 12)}
-                      </span>
-                      ). Full 3DS hardware acceleration requires sustained desktop WebGPU + 4GB+ RAM and would overwhelm low-end mobile browsers.
+                    <p className="mt-1.5 text-sm text-[#A1A1AA] leading-relaxed">
+                      Parsed 3DS cartridge header ({rom.regionHint} · {rom.romHash.slice(0, 12)}). Full 3DS hardware acceleration exceeds low-end browser memory budgets.
                     </p>
                   </div>
                 </div>
-                <p className="text-xs text-neutral-400">
-                  You can still manage, validate, and sync your 3DS save files and Action Replay cheats in your Cloud Save Vault using the Console Deck panel.
-                </p>
               </div>
-            ) : wasmError ? (
-              <div className="max-w-md rounded-xl border border-red-500/40 bg-[#191B1F] p-6 text-sm text-red-300">
-                {wasmError}
+            ) : engineError ? (
+              <div className="max-w-md mx-4 rounded-xl border border-[#EF4444]/40 bg-[#181A20] p-6 space-y-3 text-sm text-[#FCA5A5]">
+                <p>{engineError}</p>
+                <button
+                  type="button"
+                  onClick={() => setBootNonce((n) => n + 1)}
+                  className="px-3.5 py-2 rounded-lg bg-[#F97316] text-[#08090B] text-xs font-semibold cursor-pointer tactile-press"
+                >
+                  Retry Boot
+                </button>
               </div>
-            ) : wasmIframeSrcDoc ? (
+            ) : (
               <div
-                className={`relative rounded-xl overflow-hidden border border-[#2B2F36] bg-black w-full transition-all duration-300 ${
-                  activeCrowdEffect === 'flip-screen' ? 'rotate-180' : ''
-                } ${
+                style={stageBoxStyle}
+                className={`relative overflow-hidden bg-black transition-transform duration-300 shadow-[0_24px_64px_rgba(0,0,0,0.85)] ${
+                  isTouchDevice ? 'rounded-lg' : 'rounded-xl border border-[var(--border-specular)]'
+                } ${activeCrowdEffect === 'flip-screen' ? 'rotate-180' : ''} ${
                   activeCrowdEffect === 'dmg-green'
                     ? 'sepia hue-rotate-[55deg] saturate-150 contrast-125'
                     : ''
                 }`}
-                style={stageAspectStyle}
               >
-                <iframe
-                  ref={iframeRef}
-                  title={`${rom.title} Console Runtime`}
-                  srcDoc={wasmIframeSrcDoc}
-                  allow="autoplay; gamepad; fullscreen"
-                  className="w-full h-full border-0"
-                />
+                <div ref={libretroHostRef} className="w-full h-full flex items-center justify-center" />
 
-                {/* Mechanical Boot Theatre CRT Warm-Up Curtain */}
+                {shader === 'crt' && (
+                  <div className="pointer-events-none absolute inset-0 shader-crt opacity-70" />
+                )}
+                {shader === 'lcd' && (
+                  <div className="pointer-events-none absolute inset-0 shader-lcd opacity-65" />
+                )}
+
+                {!coreReady && (
+                  <div className="absolute inset-0 z-10 bg-[#08090B]/92 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#F97316]" strokeWidth={1.5} />
+                    <span className="text-xs text-[#F4F4F5]">{bootMessage}</span>
+                    {chunkProgress && (
+                      <div className="w-56 h-1.5 rounded-full bg-[#181A20] overflow-hidden border border-[var(--border-hairline)]">
+                        <div
+                          className="h-full bg-[#F97316] transition-all duration-150"
+                          style={{ width: `${chunkProgress.percent}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {bootTheatreVisible && (
                   <div
                     onClick={() => setBootTheatreVisible(false)}
-                    className="absolute inset-0 z-20 bg-[#0A0B0E] flex flex-col items-center justify-center gap-2 cursor-pointer"
+                    className="absolute inset-0 z-20 bg-[#08090B] flex flex-col items-center justify-center gap-2 cursor-pointer"
                   >
-                    <div className="w-3/4 h-[2px] bg-[#7C9A7A] shadow-[0_0_18px_#7C9A7A] animate-pulse" />
-                    <span className="font-mono text-[11px] text-[#7C9A7A] tracking-widest uppercase">
-                      CARTRIDGE LOCKED · {sys.shortName} BUS READY
+                    <div className="w-3/4 h-[2px] bg-[#22C55E] animate-pulse" />
+                    <span className="text-[11px] text-[#22C55E] tracking-widest uppercase">
+                      {sys.shortName} · ALAWIEMU CORE READY
                     </span>
                   </div>
                 )}
 
-                {/* Crowd Modifier Confetti Overlay */}
                 {activeCrowdEffect === 'confetti' && (
                   <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-                    <div className="px-3 py-1.5 rounded-md bg-[#D4441F]/90 text-white font-mono text-xs font-bold animate-bounce">
-                      CROWD CHEER!
+                    <div className="px-3 py-1.5 rounded-md bg-[#F97316] text-[#08090B] text-xs font-bold animate-bounce">
+                      CROWD CHEER
                     </div>
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="text-sm font-mono text-neutral-400">{bootMessage}</div>
             )}
           </CartridgeInsertFrame>
 
+          {/* Opt-In Remote Stream PiP Cards */}
+          {watchedStreams.size > 0 && (
+            <div className="absolute top-14 md:top-4 right-4 z-20 flex flex-col gap-2">
+              {Array.from(watchedStreams.entries()).map(([streamerId, stream]) => {
+                const m = partyMembers.find((mem) => mem.userId === streamerId);
+                return (
+                  <RemoteStreamPipCard
+                    key={streamerId}
+                    streamerId={streamerId}
+                    label={m?.displayName || 'Party Stream'}
+                    stream={stream}
+                    onStopWatching={(id) => partySessionRef.current?.stopWatchingStreamer(id)}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {/* Integrated On-Canvas Liquid Glass Control Strip & Popovers (Desktop / Tablet) */}
+          {showCanvasHud && !isTouchDevice ? (
+            <div className="hidden md:flex absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex-col items-center gap-2 max-w-[96%]">
+              {/* Active Popover Sheet */}
+              {openPopover !== null && (
+                <div className="liquid-glass-popover rounded-2xl p-4 w-[360px] max-w-[92vw] text-xs space-y-3">
+                  <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
+                    <span className="font-display font-bold text-[#F4F4F5] capitalize">
+                      {openPopover === 'video'
+                        ? 'Video & Shaders'
+                        : openPopover === 'settings'
+                        ? 'Emulator Settings'
+                        : openPopover === 'ports'
+                        ? 'Controller Port Assignment'
+                        : openPopover === 'saves'
+                        ? 'Save & Load Slots'
+                        : 'Audio Volume'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOpenPopover(null)}
+                      aria-label="Close popover"
+                      className="text-[#A1A1AA] hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    </button>
+                  </div>
+
+                  {openPopover === 'video' && (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[#A1A1AA]">Display Filter</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'clean', label: 'Crisp Pixels' },
+                              { id: 'crt', label: 'CRT Scanlines' },
+                              { id: 'lcd', label: 'Handheld LCD' },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setShader(item.id)}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium cursor-pointer tactile-press ${
+                                shader === item.id
+                                  ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                  : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[#A1A1AA]">Aspect Ratio</div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(['native', '4:3', '16:9', 'stretch'] as AspectMode[]).map((ratio) => (
+                            <button
+                              key={ratio}
+                              type="button"
+                              onClick={() => setAspectMode(ratio)}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium capitalize cursor-pointer tactile-press ${
+                                aspectMode === ratio
+                                  ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                  : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                              }`}
+                            >
+                              {ratio === 'stretch' ? 'Fill' : ratio}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[#A1A1AA]">Render Resolution</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([1, 2] as const).map((scale) => (
+                            <button
+                              key={scale}
+                              type="button"
+                              onClick={() => {
+                                setResolutionScale(scale);
+                                engine.setResolutionScale(scale);
+                              }}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] cursor-pointer tactile-press ${
+                                resolutionScale === scale
+                                  ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                  : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                              }`}
+                            >
+                              {scale}x Native
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {openPopover === 'settings' && (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[#A1A1AA]">
+                          Performance &amp; Frame-Skip
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['low-end', 'balanced', 'crisp'] as PerformancePreset[]).map((p) => {
+                            const label =
+                              p === 'low-end' ? 'Low-End' : p === 'balanced' ? 'Balanced' : 'Crisp';
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                onClick={() => onChangePreset(p)}
+                                className={`py-1.5 px-2 rounded-lg text-[11px] font-medium cursor-pointer tactile-press ${
+                                  performancePreset === p
+                                    ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                    : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="text-[10px] text-[#71717A] tabular-nums">
+                          Auto Frame-Skip: {perfConfig.frameSkip} · Audio Buffer: {perfConfig.audioLatencyMs}ms
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[#A1A1AA]">
+                          Engine Watermark
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['boot-only', 'always', 'off'] as WatermarkMode[]).map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => setWatermarkMode(w)}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium capitalize cursor-pointer tactile-press ${
+                                watermarkMode === w
+                                  ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                  : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                              }`}
+                            >
+                              {w}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-[11px]">
+                        <span className="text-[#A1A1AA]">BIOS / HLE Status</span>
+                        <span className="text-[#22C55E]">Auto / HLE Active</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setToolsModal('cheats');
+                          }}
+                          className="py-2 px-3 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#F97316] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5 text-[#F97316]" strokeWidth={1.5} />
+                          <span>Cheats ({activeCheatCount})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setToolsModal('xray');
+                          }}
+                          className="py-2 px-3 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#22C55E] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Crosshair className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.5} />
+                          <span>RAM X-Ray</span>
+                        </button>
+                      </div>
+
+                      <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#A1A1AA]">
+                          Hard Console Reset
+                        </span>
+                        <HoldButton
+                          size="sm"
+                          holdTime={1100}
+                          radius={10}
+                          backgroundColor="#181A20"
+                          fillColor="#EF4444"
+                          textColor="#F4F4F5"
+                          fillTextColor="#ffffff"
+                          doneLabel="Resetting..."
+                          disabled={!coreReady}
+                          onHold={() => {
+                            engine.reset();
+                            setOpenPopover(null);
+                            flashStatus('Console hard reset.');
+                          }}
+                        >
+                          Hold to Reset
+                        </HoldButton>
+                      </div>
+                    </div>
+                  )}
+
+                  {openPopover === 'ports' && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {([1, 2, 3, 4] as const).map((port) => (
+                          <button
+                            key={port}
+                            type="button"
+                            onClick={() => {
+                              setActivePort(port);
+                              flashStatus(`Local input mapped to Port ${port}.`);
+                            }}
+                            className={`py-2 rounded-lg text-xs font-semibold cursor-pointer tactile-press ${
+                              activePort === port
+                                ? 'bg-[#F97316] text-[#08090B]'
+                                : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                            }`}
+                          >
+                            P{port}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-[#71717A]">
+                        {inputs.gamepadConnected
+                          ? `Gamepad: ${inputs.gamepadConnected}`
+                          : 'Keyboard: Arrows, Z/X (B/A), A/S (Y/X), Enter (Start).'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowPortTester((v) => !v)}
+                        className="w-full py-1.5 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] hover:border-[#22C55E] text-[11px] font-medium text-[#A1A1AA] hover:text-white cursor-pointer"
+                      >
+                        {showPortTester ? 'Hide Controller Tester' : 'Test Gamepad & Keys'}
+                      </button>
+                      {showPortTester && (
+                        <div className="pt-2 border-t border-[var(--border-hairline)]">
+                          <ControllerTester compact />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {openPopover === 'saves' && (
+                    <div className="max-h-96 overflow-y-auto pr-1">
+                      {renderFoldableSavesManager(true)}
+                    </div>
+                  )}
+
+                  {openPopover === 'volume' && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#A1A1AA]">Master Audio</span>
+                        <span className="text-[#F4F4F5] tabular-nums">
+                          {muted ? 'Muted' : `${Math.round(volume * 100)}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={muted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                        className="w-full accent-[#F97316]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Lightweight On-Canvas Control Strip (no SVG displacement filter over live canvas) */}
+              <div className="max-w-full rounded-full bg-[#101217]/90 border border-white/12 px-2 py-1 shadow-xl">
+                <div className="flex items-center gap-1 overflow-x-auto max-w-full">
+                  <button
+                    type="button"
+                    disabled={!coreReady}
+                    onClick={handleTogglePlayPause}
+                    aria-label={isPaused ? 'Play' : 'Pause'}
+                    className="liquid-glass-btn h-8 px-2.5 rounded-full bg-[#F97316] text-[#08090B] font-semibold inline-flex items-center gap-1 text-xs disabled:opacity-40 cursor-pointer"
+                  >
+                    {isPaused ? (
+                      <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    ) : (
+                      <Pause className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!coreReady}
+                    onClick={() => engine.reset()}
+                    title="Reset Console"
+                    aria-label="Reset Console"
+                    className="liquid-glass-btn h-8 w-8 rounded-full hover:bg-white/10 text-[#F4F4F5] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!coreReady || !perfConfig.rewindEnabled}
+                    onClick={() => engine.rewindStep()}
+                    title="Rewind"
+                    aria-label="Rewind"
+                    className="liquid-glass-btn h-8 px-2 rounded-full hover:bg-white/10 text-[#F4F4F5] inline-flex items-center gap-1 text-[11px] disabled:opacity-40 cursor-pointer"
+                  >
+                    <span>Rewind</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!coreReady}
+                    onClick={handleCycleFastForward}
+                    aria-label="Fast forward speed"
+                    className={`liquid-glass-btn h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer ${
+                      fastForwardSpeed > 1 ? 'bg-[#F97316]/20 text-[#FB923C]' : 'text-[#F4F4F5] hover:bg-white/10'
+                    }`}
+                  >
+                    <FastForward className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{fastForwardSpeed}x</span>
+                  </button>
+
+                  <span className="h-4 w-px bg-[var(--border-hairline)] mx-0.5" />
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'video' ? null : 'video'))}
+                    className={`liquid-glass-btn h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                      openPopover === 'video' ? 'bg-white/15 text-white' : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>Video</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'settings' ? null : 'settings'))}
+                    className={`liquid-glass-btn h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                      openPopover === 'settings' ? 'bg-white/15 text-white' : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    <Sliders className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>Emulator</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'ports' ? null : 'ports'))}
+                    className={`liquid-glass-btn h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      openPopover === 'ports' ? 'bg-white/15 text-white' : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.5} />
+                    <span>P{activePort}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'saves' ? null : 'saves'))}
+                    className={`liquid-glass-btn h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                      openPopover === 'saves' ? 'bg-white/15 text-white' : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5 text-[#F97316]" strokeWidth={1.5} />
+                    <span>Saves</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'volume' ? null : 'volume'))}
+                    onDoubleClick={handleToggleMute}
+                    aria-label="Volume"
+                    className={`liquid-glass-btn h-8 w-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      openPopover === 'volume' ? 'bg-white/15 text-white' : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    {muted ? (
+                      <VolumeX className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFullscreen()}
+                    aria-label={isFullscreen || pseudoFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                    className="liquid-glass-btn h-8 w-8 rounded-full text-[#A1A1AA] hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    {isFullscreen || pseudoFullscreen ? (
+                      <Minimize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            !isTouchDevice && (
+              <button
+                type="button"
+                onClick={() => setShowCanvasHud(true)}
+                className="hidden md:inline-flex items-center gap-1.5 absolute bottom-3 left-1/2 -translate-x-1/2 z-30 liquid-glass rounded-full px-3 py-1 text-[11px] text-[#A1A1AA] hover:text-white cursor-pointer"
+              >
+                <Eye className="w-3 h-3" strokeWidth={1.5} />
+                <span>Show Controls</span>
+              </button>
+            )
+          )}
+
+          {/* Virtual Delta-Style Touch Overlay on Touch Devices */}
+          <TouchPadOverlay
+            visible={
+              (isTouchDevice || touchState.editingTouchLayout) &&
+              sys.id !== '3ds' &&
+              !mobileDrawerOpen
+            }
+            editing={touchState.editingTouchLayout}
+            landscape={!isPortrait}
+            layout={touchState.touchLayout}
+            profile={inputs.activeProfile}
+            inputState={engine.input}
+            onInputMaskChange={(mask) => engine.syncInputMask(mask)}
+            onUpdateZone={touchState.updateTouchZone}
+            onDoneEditing={() => touchState.setEditingTouchLayout(false)}
+          />
+
           {/* Compact Toggleable In-Player Rex PIP */}
           {rexPipVisible && (
-            <div className="hidden sm:flex items-center gap-2.5 absolute bottom-4 right-4 z-10 px-2.5 py-2 rounded-xl border border-[#2B2F36] bg-[#15171B]/95 backdrop-blur-sm shadow-lg">
-              <DinoSprite config={companionConfig} mood={rexPipMood} size={42} showBackground />
-              <div className="max-w-[160px]">
-                <div className="font-mono text-[10px] text-[#7C9A7A] uppercase tracking-wider">
-                  {companionConfig.name || 'Rex'} · {rexPipMood}
+            <div className="hidden md:flex items-center gap-2.5 absolute bottom-16 right-4 z-10 liquid-glass rounded-xl px-2.5 py-2">
+              <DinoSprite config={companionConfig} mood={rexPipMood} size={36} showBackground />
+              <div className="max-w-[140px]">
+                <div className="text-[10px] text-[#22C55E] uppercase tracking-wider">
+                  {companionConfig.name || 'Rex'}
                 </div>
-                <div className="text-[11px] text-neutral-300 truncate">
-                  {rexPipNote || (coreReady ? 'Watching SRAM bus...' : 'Spinning up ROM...')}
+                <div className="text-[11px] text-[#A1A1AA] truncate">
+                  {rexPipNote || (coreReady ? 'Watching SRAM' : 'Booting')}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setRexPipVisible(false)}
                 aria-label="Hide companion PIP"
-                className="text-neutral-500 hover:text-white cursor-pointer"
+                className="text-[#71717A] hover:text-white cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
             </div>
           )}
         </div>
 
-        {!immersiveMode && (
-          <aside className="hidden md:flex md:w-[370px] lg:w-[400px] border-l border-[#24272E] bg-[#191B1F] flex-col shrink-0 max-h-[calc(100vh-3.5rem)]">
-            {drawerContent}
+        {/* Focused Right-Side Command Rail */}
+        {railOpen && (
+          <aside className="hidden md:flex md:w-[360px] lg:w-[380px] border-l border-[var(--border-hairline)] bg-[#101114] flex-col shrink-0 h-full overflow-hidden">
+            {commandRailContent}
           </aside>
         )}
       </div>
 
+      {/* Cheats & RAM X-Ray Modal (launched from On-Canvas Emulator Popover) */}
+      {toolsModal !== null && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="liquid-glass-sheet rounded-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setToolsModal('cheats')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    toolsModal === 'cheats' ? 'bg-[#F97316] text-[#08090B]' : 'text-[#A1A1AA]'
+                  }`}
+                >
+                  Cheats ({activeCheatCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setToolsModal('xray')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    toolsModal === 'xray' ? 'bg-[#F97316] text-[#08090B]' : 'text-[#A1A1AA]'
+                  }`}
+                >
+                  RAM X-Ray
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToolsModal(null)}
+                aria-label="Close tools dialog"
+                className="text-[#A1A1AA] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {toolsModal === 'cheats' ? (
+                <>
+                  {cheats.length === 0 ? (
+                    <p className="text-[#71717A]">No cheats saved for this cartridge yet.</p>
+                  ) : (
+                    <div className="divide-y divide-[var(--border-hairline)]">
+                      {cheats.map((cheat) => (
+                        <div key={cheat.id} className="py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-medium text-[#F4F4F5]">{cheat.name}</div>
+                            <div className="text-[11px] text-[#71717A] break-all">
+                              {cheat.codeValue}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleCheat(cheat)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                cheat.enabled
+                                  ? 'bg-[#22C55E] text-[#08090B]'
+                                  : 'bg-[#181A20] text-[#A1A1AA]'
+                              }`}
+                            >
+                              {cheat.enabled ? 'Active' : 'Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveCheat(cheat.id)}
+                              aria-label="Delete cheat"
+                              className="p-1 text-[#71717A] hover:text-[#EF4444] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => void handleAddCheat(e)}
+                    className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={newCheatName}
+                      onChange={(e) => setNewCheatName(e.target.value)}
+                      placeholder="Cheat description"
+                      className="w-full px-3 py-2 rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-white"
+                    />
+                    <select
+                      value={newCheatFormat}
+                      onChange={(e) => setNewCheatFormat(e.target.value as CheatFormat)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-white"
+                    >
+                      <option value="action-replay">Action Replay (DS / GBA)</option>
+                      <option value="gameshark">GameShark (GBA / N64 / PS1)</option>
+                      <option value="cwcheat">CWCheat (PSP)</option>
+                      <option value="game-genie">Game Genie (SNES / NES / GB)</option>
+                    </select>
+                    <textarea
+                      rows={2}
+                      value={newCheatCode}
+                      onChange={(e) => setNewCheatCode(e.target.value)}
+                      placeholder="Hex code"
+                      className="w-full px-3 py-2 rounded-lg bg-[#101114] border border-[var(--border-hairline)] text-white"
+                    />
+                    {cheatError && <p className="text-[#EF4444]">{cheatError}</p>}
+                    <TactileButton
+                      type="submit"
+                      disabled={submittingCheat}
+                      className="w-full py-2.5 rounded-lg bg-[#F97316] hover:bg-[#FB923C] text-[#08090B] font-semibold cursor-pointer"
+                    >
+                      {submittingCheat ? 'Validating...' : 'Validate & Save Cheat'}
+                    </TactileButton>
+                  </form>
+                </>
+              ) : (
+                <RamXRayPanel
+                  coreReady={coreReady}
+                  candidates={ramCandidates}
+                  totalMatches={ramTotalMatches}
+                  heapLength={ramHeapLength}
+                  scanning={ramScanning}
+                  frozenEntries={frozenRam}
+                  onRunScan={handleRunRamScan}
+                  onResetScan={() => {
+                    setRamCandidates([]);
+                    setRamTotalMatches(0);
+                  }}
+                  onWriteAddress={handleWriteRam}
+                  onToggleFreeze={handleToggleFreezeRam}
+                  onPublishCode={handlePublishRamCode}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Slide-Up Bottom Sheet for Command Rail + Mobile Video/Saves/Touch */}
       <SlideDrawer
         open={mobileDrawerOpen}
         onClose={() => setMobileDrawerOpen(false)}
-        title="Console Deck"
+        title="Command Rail & Controls"
       >
-        {drawerContent}
+        <div className="flex flex-col h-full bg-[#101114]">
+          <div className="p-4 border-b border-[var(--border-hairline)] space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#F4F4F5]">Touch Controls</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    touchState.setEditingTouchLayout(!touchState.editingTouchLayout);
+                    setMobileDrawerOpen(false);
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#F97316] text-[#08090B] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Move className="w-3 h-3" strokeWidth={1.5} />
+                  <span>{touchState.editingTouchLayout ? 'Done' : 'Move Pad'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => touchState.resetTouchLayout(targetAlawiSystemId)}
+                  className="px-2.5 py-1 rounded border border-[var(--border-hairline)] text-[#A1A1AA] cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-[11px] text-[#A1A1AA]">
+              <label className="space-y-1">
+                <span>Opacity ({Math.round(activeTouchOpacity * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={1}
+                  step={0.05}
+                  value={activeTouchOpacity}
+                  onChange={(e) => touchState.setTouchGlobalOpacity(Number(e.target.value))}
+                  className="w-full accent-[#F97316]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Scale ({Math.round(activeTouchScale * 100)}%)</span>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.35}
+                  step={0.05}
+                  value={activeTouchScale}
+                  onChange={(e) => touchState.setTouchGlobalScale(Number(e.target.value))}
+                  className="w-full accent-[#F97316]"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={!coreReady || savingNow}
+                onClick={() => void handleQuickSave(false)}
+                className="flex-1 py-2 rounded-lg bg-[#F97316] text-[#08090B] text-xs font-semibold cursor-pointer"
+              >
+                Save Slot 1
+              </button>
+              {latestLoadableState && (
+                <button
+                  type="button"
+                  disabled={!coreReady}
+                  onClick={() => {
+                    void handleLoadSlot(latestLoadableState);
+                    setMobileDrawerOpen(false);
+                  }}
+                  className="flex-1 py-2 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] text-xs font-semibold cursor-pointer"
+                >
+                  Load Latest
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setToolsModal('cheats');
+                }}
+                className="px-3 py-2 rounded-lg border border-[var(--border-hairline)] bg-[#181A20] text-xs font-semibold cursor-pointer"
+              >
+                Cheats
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0">{commandRailContent}</div>
+        </div>
       </SlideDrawer>
     </div>
   );

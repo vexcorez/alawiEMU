@@ -12,10 +12,10 @@ interface AchievementToastProps {
 
 const RARITY_ACCENT: Record<AchievementDefinition['rarity'], string> = {
   common: 'text-neutral-300',
-  uncommon: 'text-[#7C9A7A]',
+  uncommon: 'text-[#22C55E]',
   rare: 'text-sky-400',
   epic: 'text-amber-400',
-  legendary: 'text-[#FF7A52]',
+  legendary: 'text-[#FB923C]',
   secret: 'text-violet-300',
 };
 
@@ -34,14 +34,14 @@ export const AchievementToast: React.FC<AchievementToastProps> = ({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -12, scale: 0.96 }}
           transition={SPRING_TACTILE}
-          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-md rounded-xl border border-[#D4441F] bg-[#191B1F] text-[#F4F4F5] p-4 flex items-start gap-3.5"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-md rounded-xl border border-[#F97316] bg-[#14161C] text-[#F4F4F5] p-4 flex items-start gap-3.5"
         >
-          <div className="w-10 h-10 rounded-lg bg-[#D4441F]/15 border border-[#D4441F]/50 flex items-center justify-center shrink-0 text-[#FF7A52]">
+          <div className="w-10 h-10 rounded-lg bg-[#F97316]/15 border border-[#F97316]/50 flex items-center justify-center shrink-0 text-[#FB923C]">
             <Trophy className="w-5 h-5" />
           </div>
 
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[11px] font-mono">
+            <div className="flex items-center gap-2 text-[11px]">
               <span className="text-neutral-400">Achievement Unlocked</span>
               <span aria-hidden="true">·</span>
               <span className={`capitalize font-semibold ${RARITY_ACCENT[achievement.rarity]}`}>
@@ -57,7 +57,7 @@ export const AchievementToast: React.FC<AchievementToastProps> = ({
             <button
               type="button"
               onClick={onOpenAchievements}
-              className="mt-2 text-xs font-medium text-[#FF7A52] hover:underline cursor-pointer"
+              className="mt-2 text-xs font-medium text-[#FB923C] hover:underline cursor-pointer"
             >
               View in Achievements
             </button>

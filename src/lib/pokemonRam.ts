@@ -124,8 +124,8 @@ export function detectPokemonRom(title: string, systemId: SystemId): PokemonRomP
       isPokemon: true,
       generation: isGen5 ? 5 : 4,
       editionLabel: isGen5 ? 'Gen V (DS)' : 'Gen IV (DS)',
-      partyCountOffsets: [0x02234804],
-      partyStructOffsets: [0x02234808],
+      partyCountOffsets: [0x02234804, 0x021bf654],
+      partyStructOffsets: [0x02234808, 0x021bf658],
       partySlotStride: 236,
     };
   }

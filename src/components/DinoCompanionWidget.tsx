@@ -55,7 +55,7 @@ export const DinoCompanionWidget: React.FC<DinoCompanionWidgetProps> = ({
   return (
     <div
       aria-label="alawiEMU Dinosaur Companion"
-      className="fixed bottom-16 md:bottom-5 right-3 sm:right-5 z-30 flex flex-col items-end gap-2 pointer-events-none"
+      className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-5 right-3 sm:right-5 z-30 flex flex-col items-end gap-2 pointer-events-none"
     >
       <AnimatePresence mode="wait">
         {config.minimized ? (
@@ -68,7 +68,7 @@ export const DinoCompanionWidget: React.FC<DinoCompanionWidgetProps> = ({
             transition={SPRING_TACTILE}
             onClick={() => onUpdateConfig({ minimized: false })}
             aria-label="Expand dinosaur companion"
-            className="pointer-events-auto w-12 h-12 rounded-xl border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] hover:border-[#D4441F] flex items-center justify-center cursor-pointer"
+            className="pointer-events-auto w-12 h-12 rounded-xl border border-neutral-300 dark:border-white/10 bg-white dark:bg-[#14161C] hover:border-[#F97316] flex items-center justify-center cursor-pointer"
           >
             <DinoSprite config={config} mood={effectiveMood} size={40} />
           </motion.button>
@@ -79,20 +79,20 @@ export const DinoCompanionWidget: React.FC<DinoCompanionWidgetProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
             transition={SPRING_TACTILE}
-            className="pointer-events-auto w-[280px] sm:w-[300px] rounded-xl border border-neutral-300 dark:border-[#2B2F36] bg-white dark:bg-[#191B1F] p-3 flex items-start gap-3"
+            className="pointer-events-auto w-[280px] sm:w-[300px] rounded-xl border border-neutral-300 dark:border-white/10 bg-white dark:bg-[#14161C] p-3 flex items-start gap-3"
           >
             <button
               type="button"
               onClick={onOpenStudio}
               aria-label="Open Companion Studio"
-              className="shrink-0 rounded-lg border border-neutral-200 dark:border-[#24272E] overflow-hidden cursor-pointer hover:border-[#D4441F] transition-colors"
+              className="shrink-0 rounded-lg border border-neutral-200 dark:border-white/10 overflow-hidden cursor-pointer hover:border-[#F97316] transition-colors"
             >
               <DinoSprite config={config} mood={effectiveMood} size={62} showBackground />
             </button>
 
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
                   Companion · {effectiveMood}
                 </span>
                 <div className="flex items-center gap-0.5">
@@ -122,7 +122,7 @@ export const DinoCompanionWidget: React.FC<DinoCompanionWidgetProps> = ({
               <button
                 type="button"
                 onClick={onOpenStudio}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D4441F] dark:text-[#FF7A52] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F97316] dark:text-[#FB923C] hover:underline cursor-pointer"
               >
                 <Sparkles className="w-3 h-3" />
                 <span>Customize Companion</span>

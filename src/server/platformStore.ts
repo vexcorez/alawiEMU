@@ -92,6 +92,11 @@ function resolveTokenSecret(): string {
   if (process.env.ALAWIEMU_SESSION_SECRET && process.env.ALAWIEMU_SESSION_SECRET.length >= 16) {
     return process.env.ALAWIEMU_SESSION_SECRET;
   }
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      '[alawiEMU] ALAWIEMU_SESSION_SECRET is not set; deriving fallback session key from deployment environment.'
+    );
+  }
   const seed =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
@@ -721,12 +726,65 @@ export function getCloudRomRecord(userId: string, romHash: string): CloudRomReco
 export function deleteCloudRomRecord(userId: string, romHash: string): boolean {
   if (!/^[a-fA-F0-9]{16,128}$/.test(romHash)) return false;
   const key = romHash.toLowerCase();
+  let removed = false;
   if (db.cloudRomsByUser[userId]?.[key]) {
     delete db.cloudRomsByUser[userId][key];
-    persistDb();
-    return true;
+    removed = true;
   }
-  return false;
+  if (db.gamesByUser[userId]?.[key]) {
+    delete db.gamesByUser[userId][key];
+    removed = true;
+  }
+  const cols = db.collectionsByUser[userId];
+  if (cols) {
+    for (const c of cols) {
+      if (c.romHashes.includes(key)) {
+        c.romHashes = c.romHashes.filter((h) => h !== key);
+        removed = true;
+      }
+    }
+  }
+  if (removed) persistDb();
+  return removed;
+}
+
+export function deleteGameSavesByRom(userId: string, romHash: string): void {
+  const key = romHash.toLowerCase();
+  const userSaves = db.savesByUser[userId];
+  if (userSaves) {
+    for (const slotId of Object.keys(userSaves)) {
+      if (userSaves[slotId]?.romHash.toLowerCase() === key) {
+        delete userSaves[slotId];
+      }
+    }
+  }
+  if (db.saveBackupsByUser[userId]) {
+    db.saveBackupsByUser[userId] = db.saveBackupsByUser[userId].filter(
+      (b) => b.romHash.toLowerCase() !== key
+    );
+  }
+  persistDb();
+}
+
+export function deleteUserAccountData(userId: string): void {
+  delete db.accounts[userId];
+  delete db.gamesByUser[userId];
+  delete db.cloudRomsByUser[userId];
+  delete db.collectionsByUser[userId];
+  delete db.sessionsByUser[userId];
+  delete db.achievementsByUser[userId];
+  delete db.milestonesByUser[userId];
+  delete db.savesByUser[userId];
+  delete db.saveBackupsByUser[userId];
+  db.follows = db.follows.filter((f) => f.followerId !== userId && f.followingId !== userId);
+  db.activities = db.activities
+    .filter((a) => a.userId !== userId)
+    .map((a) => ({
+      ...a,
+      likes: a.likes.filter((id) => id !== userId),
+      comments: a.comments.filter((c) => c.userId !== userId),
+    }));
+  persistDb();
 }
 
 export function updateProfile(
@@ -917,15 +975,7 @@ export function upsertGameMetadata(
   userGames[input.romHash] = next;
 
   const displayTitle = next.customTitle || next.title;
-  if (!prev) {
-    recordActivityInternal({
-      userId,
-      activityType: 'imported_game',
-      title: `Added ${displayTitle} to library`,
-      subtitle: `${CONSOLE_SYSTEMS[next.systemId].name} cartridge added to library.`,
-      systemId: next.systemId,
-    });
-  } else if (prev.status !== 'completed' && next.status === 'completed') {
+  if (prev?.status !== 'completed' && next.status === 'completed') {
     recordActivityInternal({
       userId,
       activityType: 'completed_game',
@@ -936,7 +986,7 @@ export function upsertGameMetadata(
       systemId: next.systemId,
       metadata: { rating: next.rating ?? 0 },
     });
-  } else if (!prev.sharedPublicly && next.sharedPublicly) {
+  } else if ((!prev || !prev.sharedPublicly) && next.sharedPublicly) {
     recordActivityInternal({
       userId,
       activityType: 'shared_game',
@@ -1009,22 +1059,13 @@ export function recordGameSession(
     };
   }
 
-  if (params.isStart) {
-    if (acc.privacy.showCurrentlyPlaying) {
-      acc.currentlyPlaying = {
-        romHash: params.romHash,
-        title: (existingGame?.customTitle || params.romTitle).slice(0, 160),
-        systemId: params.systemId,
-        startedAt: now,
-      };
-    }
-    recordActivityInternal({
-      userId,
-      activityType: 'started_playing',
-      title: `Started playing ${existingGame?.customTitle || params.romTitle}`,
-      subtitle: `${CONSOLE_SYSTEMS[params.systemId].name} · ${dev}`,
+  if (params.isStart && acc.privacy.showCurrentlyPlaying) {
+    acc.currentlyPlaying = {
+      romHash: params.romHash,
+      title: (existingGame?.customTitle || params.romTitle).slice(0, 160),
       systemId: params.systemId,
-    });
+      startedAt: now,
+    };
   }
 
   if (params.isEnd) {
@@ -1281,6 +1322,9 @@ export function getCommunityFeed(viewerId: string | null, scope: 'following' | '
 
   return db.activities
     .filter((act) => {
+      if (act.activityType === 'started_playing' || act.activityType === 'imported_game') {
+        return false;
+      }
       const owner = db.accounts[act.userId];
       if (!owner || !owner.privacy.showActivity) return false;
       if (!canViewAccount(viewerId, owner)) return false;

@@ -1,0 +1,18 @@
+{
+  "name": "@alawiemux/sdk",
+  "version": "1.0.0",
+  "description": "Headless AlawiEMUx engine SDK, cartridge loader, and plugin manager",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@alawiemux/types": "workspace:*",
+    "@alawiemux/vfs": "workspace:*",
+    "@alawiemux/runtime": "workspace:*",
+    "@alawiemux/mobile-input": "workspace:*"
+  }
+}

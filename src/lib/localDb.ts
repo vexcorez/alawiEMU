@@ -3,11 +3,15 @@ import {
   resolveSaveConflict,
   type SaveSlotRecord,
 } from './emulatorLogic';
+import type { SystemId } from './systems';
 import {
   deleteCloudRomBinary,
   deletePlatformCloudSave,
   downloadCloudRomBinary,
+  fetchPlatformCloudSaves,
+  fetchPlatformSavePayload,
   getAuthToken,
+  indexCloudRomServer,
   pushPlatformCloudSave,
   uploadCloudRomBinary,
 } from './platformApi';
@@ -22,7 +26,14 @@ import { cleanNoIntroTitle } from './romSanitizer';
 import { inspectRomInWorker, type RomProgressEvent } from './romWorkerClient';
 import { mergeLocalAndCloudRoms } from './statsLogic';
 import {
+  deleteRomFromOpfsCache,
+  readRomFromOpfsCache,
+  writeRomToOpfsCache,
+  type CloudRomTransferProgress,
+} from './cloudRomChunker';
+import {
   base64ToUint8Array,
+  deleteCheatFromSupabase,
   deleteCloudSave,
   deleteRomFromRemoteBucket,
   downloadRomFromRemoteBucket,
@@ -30,6 +41,7 @@ import {
   fetchCloudCheats,
   fetchCloudSaves,
   getCurrentSupabaseUser,
+  hydrateSaveSlotPayload,
   pushCheatToSupabase,
   pushSaveToSupabase,
   uint8ArrayToBase64,
@@ -37,7 +49,7 @@ import {
   type CloudCheatRecord,
 } from './supabase';
 
-export type { RomCloudStatus, RomEntry, RomProgressEvent };
+export type { CloudRomTransferProgress, RomCloudStatus, RomEntry, RomProgressEvent };
 export { base64ToUint8Array, mergeLocalAndCloudRoms, uint8ArrayToBase64 };
 
 const DB_NAME = 'alawiemu_vault_v1';
@@ -186,6 +198,7 @@ export async function importRomFile(
 
   await idbPut('roms', entry);
   await idbPut('rom_blobs', { id: entry.id, buffer });
+  void writeRomToOpfsCache(entry.romHash, buffer);
   return entry;
 }
 
@@ -219,6 +232,7 @@ export async function importRomBuffer(params: {
   };
   await idbPut('roms', entry);
   await idbPut('rom_blobs', { id: entry.id, buffer: params.buffer });
+  void writeRomToOpfsCache(entry.romHash, params.buffer);
   return entry;
 }
 
@@ -244,14 +258,19 @@ export async function cacheCloudRomLocally(
 
   await idbPut('roms', entry);
   await idbPut('rom_blobs', { id: entry.id, buffer });
+  void writeRomToOpfsCache(entry.romHash, buffer);
   return entry;
 }
 
 export async function syncRomToCloudVault(
   rom: RomEntry,
-  providedBuffer?: ArrayBuffer
+  providedBuffer?: ArrayBuffer,
+  onProgress?: (progress: CloudRomTransferProgress) => void
 ): Promise<{ ok: boolean; cloudRom?: CloudRomRecord; error?: string }> {
-  const buffer = providedBuffer ?? (await getRomBinary(rom.id));
+  const buffer =
+    providedBuffer ??
+    (await readRomFromOpfsCache(rom.romHash)) ??
+    (await getRomBinary(rom.id));
   if (!buffer) {
     return { ok: false, error: 'Local ROM binary not found on this device.' };
   }
@@ -277,10 +296,41 @@ export async function syncRomToCloudVault(
       regionHint: rom.regionHint,
       deviceLabel,
       buffer,
+      onProgress,
     });
     if (mirror.ok) {
       synced = true;
       cloudRom = mirror.cloudRom;
+      if (getAuthToken()) {
+        void indexCloudRomServer({
+          romHash: rom.romHash,
+          title: rom.title,
+          filename: rom.filename,
+          systemId: rom.systemId,
+          fileSizeBytes: buffer.byteLength,
+          regionHint: rom.regionHint,
+          deviceLabel,
+        });
+      }
+    } else if (
+      getAuthToken() &&
+      mirror.error?.toLowerCase().includes('index cartridge')
+    ) {
+      const serverIndexed = await indexCloudRomServer({
+        romHash: rom.romHash,
+        title: rom.title,
+        filename: rom.filename,
+        systemId: rom.systemId,
+        fileSizeBytes: buffer.byteLength,
+        regionHint: rom.regionHint,
+        deviceLabel,
+      });
+      if (serverIndexed.cloudRom) {
+        synced = true;
+        cloudRom = serverIndexed.cloudRom;
+      } else {
+        lastError = mirror.error || 'Could not index cartridge in Cloud Vault database.';
+      }
     } else {
       lastError = mirror.error || 'Could not upload cartridge to Cloud Vault.';
     }
@@ -324,13 +374,33 @@ export async function syncRomToCloudVault(
 }
 
 export async function getRomBinaryWithCloudFallback(
-  rom: RomEntry
+  rom: RomEntry,
+  onProgress?: (progress: CloudRomTransferProgress) => void
 ): Promise<{ buffer: ArrayBuffer | null; downloadedFromCloud: boolean; error?: string }> {
+  // 1. Instant OPFS disk cache hit
+  const opfsBuffer = await readRomFromOpfsCache(rom.romHash);
+  if (opfsBuffer && opfsBuffer.byteLength > 0) {
+    return { buffer: opfsBuffer, downloadedFromCloud: false };
+  }
+
+  // 2. IndexedDB cache hit
   const localBuffer = await getRomBinary(rom.id);
   if (localBuffer) {
+    void writeRomToOpfsCache(rom.romHash, localBuffer);
     return { buffer: localBuffer, downloadedFromCloud: false };
   }
 
+  // 3. Parallel 8 MB chunked download from Supabase Cloud Vault
+  const remoteUser = await getCurrentSupabaseUser();
+  if (remoteUser) {
+    const bucketBuf = await downloadRomFromRemoteBucket(remoteUser, rom.romHash, onProgress);
+    if (bucketBuf && bucketBuf.byteLength > 0) {
+      await cacheCloudRomLocally(rom, bucketBuf);
+      return { buffer: bucketBuf, downloadedFromCloud: true };
+    }
+  }
+
+  // 4. Express API fallback
   let apiError: string | undefined;
   if (getAuthToken()) {
     const remote = await downloadCloudRomBinary(rom.romHash);
@@ -339,15 +409,6 @@ export async function getRomBinaryWithCloudFallback(
       return { buffer: remote.buffer, downloadedFromCloud: true };
     }
     apiError = remote.error;
-  }
-
-  const remoteUser = await getCurrentSupabaseUser();
-  if (remoteUser) {
-    const bucketBuf = await downloadRomFromRemoteBucket(remoteUser, rom.romHash);
-    if (bucketBuf && bucketBuf.byteLength > 0) {
-      await cacheCloudRomLocally(rom, bucketBuf);
-      return { buffer: bucketBuf, downloadedFromCloud: true };
-    }
   }
 
   if (getAuthToken() || remoteUser) {
@@ -368,19 +429,69 @@ export async function getRomBinaryWithCloudFallback(
 export async function removeUserRom(
   id: string,
   romHash?: string,
-  options: { deleteFromCloud?: boolean } = {}
+  options: { deleteFromCloud?: boolean; deleteSaves?: boolean } = {}
 ): Promise<void> {
+  const cleanHash = romHash ? romHash.toLowerCase() : '';
   await idbDelete('roms', id);
   await idbDelete('rom_blobs', id);
+  if (cleanHash) {
+    await idbDelete('game_metadata', cleanHash).catch(() => {});
+    await deleteRomFromOpfsCache(cleanHash);
+    if (options.deleteSaves) {
+      const localSaves = await listLocalSaves(cleanHash).catch(() => [] as SaveSlotRecord[]);
+      for (const slot of localSaves) {
+        await idbDelete('saves', slot.id).catch(() => {});
+      }
+    }
+  }
 
-  if (options.deleteFromCloud && romHash) {
+  if (options.deleteFromCloud && cleanHash) {
     if (getAuthToken()) {
-      await deleteCloudRomBinary(romHash).catch(() => {});
+      await deleteCloudRomBinary(cleanHash, Boolean(options.deleteSaves)).catch(() => {});
     }
     const remoteUser = await getCurrentSupabaseUser();
     if (remoteUser) {
-      await deleteRomFromRemoteBucket(remoteUser, romHash).catch(() => {});
+      await deleteRomFromRemoteBucket(remoteUser, cleanHash, {
+        deleteSaves: Boolean(options.deleteSaves),
+      }).catch(() => {});
     }
+  }
+}
+
+export async function wipeAllLocalBrowserData(): Promise<void> {
+  try {
+    const db = await openDb();
+    const storeNames = ['roms', 'rom_blobs', 'saves', 'save_backups', 'cheats', 'game_metadata'];
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(storeNames, 'readwrite');
+      for (const s of storeNames) {
+        if (db.objectStoreNames.contains(s)) tx.objectStore(s).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore IDB clear failures
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry('alawiemu-roms', { recursive: true }).catch(() => {});
+    }
+  } catch {
+    // Ignore OPFS clear failures
+  }
+
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('alawiemu')) keys.push(k);
+    }
+    for (const k of keys) window.localStorage.removeItem(k);
+  } catch {
+    // Ignore localStorage failures
   }
 }
 
@@ -430,8 +541,14 @@ export async function listSaves(
 
   const cloudUser = await getCurrentSupabaseUser();
   if (cloudUser) {
-    const fetched = await fetchCloudSaves(cloudUser, romHash);
+    const fetched = await fetchCloudSaves(cloudUser, romHash).catch(() => []);
     remoteList.push(...fetched);
+  }
+
+  // Pull saves mirrored on the Express platform backend when no workspace payload override was passed
+  if (extraRemoteSaves.length === 0 && getAuthToken()) {
+    const backendSaves = await fetchPlatformCloudSaves(romHash).catch(() => []);
+    remoteList.push(...backendSaves);
   }
 
   if (remoteList.length > 0) {
@@ -442,9 +559,18 @@ export async function listSaves(
       const existing = mergedMap.get(r.id) ?? null;
       const { winner, source } = resolveSaveConflict(existing, r);
       if (winner) {
-        mergedMap.set(r.id, winner);
-        if (source === 'remote') {
-          await idbPut('saves', winner).catch(() => {});
+        // Never wipe a valid local payload with an unhydrated empty remote summary payload
+        const preservedPayload =
+          !winner.payloadBase64 && existing?.payloadBase64 && (!winner.checksum || existing.checksum === winner.checksum)
+            ? existing.payloadBase64
+            : winner.payloadBase64;
+        const resolvedWinner: SaveSlotRecord = {
+          ...winner,
+          payloadBase64: preservedPayload,
+        };
+        mergedMap.set(r.id, resolvedWinner);
+        if (source === 'remote' && (resolvedWinner.payloadBase64 || !existing?.payloadBase64)) {
+          await idbPut('saves', resolvedWinner).catch(() => {});
         }
       }
     }
@@ -454,6 +580,93 @@ export async function listSaves(
   }
 
   return filteredLocal;
+}
+
+export async function hydrateSavePayload(save: SaveSlotRecord): Promise<string | null> {
+  if (save.payloadBase64) return save.payloadBase64;
+
+  const localCached = await idbGet<SaveSlotRecord>('saves', save.id).catch(() => undefined);
+  if (localCached?.payloadBase64 && (!save.checksum || localCached.checksum === save.checksum)) {
+    return localCached.payloadBase64;
+  }
+
+  let hydrated: string | null = null;
+  const cloudUser = await getCurrentSupabaseUser();
+  if (cloudUser) {
+    hydrated = await hydrateSaveSlotPayload(cloudUser, save).catch(() => null);
+  }
+  if (!hydrated && getAuthToken()) {
+    hydrated = await fetchPlatformSavePayload(save.id).catch(() => null);
+  }
+
+  if (hydrated) {
+    await idbPut('saves', {
+      ...save,
+      payloadBase64: hydrated,
+      syncStatus: 'synced',
+    }).catch(() => {});
+    return hydrated;
+  }
+
+  return localCached?.payloadBase64 || null;
+}
+
+export async function syncSaveSlotToCloud(
+  save: SaveSlotRecord
+): Promise<{ ok: boolean; record: SaveSlotRecord; error?: string }> {
+  let working = save;
+  if (!working.payloadBase64) {
+    const recovered = await hydrateSavePayload(working);
+    if (recovered) {
+      working = { ...working, payloadBase64: recovered };
+    }
+  }
+  if (!working.payloadBase64) {
+    return {
+      ok: false,
+      record: working,
+      error: 'Save bytes are unavailable on this device.',
+    };
+  }
+
+  let synced = false;
+  let lastError: string | undefined;
+
+  const cloudUser = await getCurrentSupabaseUser();
+  if (cloudUser) {
+    const cloudRes = await pushSaveToSupabase(cloudUser, working);
+    if (cloudRes.ok) {
+      synced = true;
+    } else {
+      lastError = cloudRes.error;
+    }
+  }
+
+  if (getAuthToken() && working.byteSize <= 3_000_000) {
+    const platformRes = await pushPlatformCloudSave(working);
+    if (platformRes.saved) {
+      synced = true;
+    } else if (!synced && platformRes.error) {
+      lastError = lastError || platformRes.error;
+    }
+  }
+
+  if (synced) {
+    const updated: SaveSlotRecord = { ...working, syncStatus: 'synced' };
+    lastSyncedSaveDigestBySlot.set(updated.id, updated.checksum);
+    await idbPut('saves', updated).catch(() => {});
+    return { ok: true, record: updated };
+  }
+
+  return {
+    ok: false,
+    record: working,
+    error:
+      lastError ||
+      (!cloudUser && !getAuthToken()
+        ? 'Sign in to sync saves to Cloud Vault.'
+        : 'Could not reach Cloud Vault right now.'),
+  };
 }
 
 export function detectDeviceLabel(): string {
@@ -467,7 +680,7 @@ export function detectDeviceLabel(): string {
   return 'Linux Desktop';
 }
 
-export async function commitSaveSlot(params: {
+export async function commitSaveSlotWithStatus(params: {
   rom: RomEntry;
   slotNumber: number;
   slotLabel?: string;
@@ -476,7 +689,7 @@ export async function commitSaveSlot(params: {
   byteSize: number;
   thumbnailDataUrl?: string;
   skipIfUnchanged?: boolean;
-}): Promise<SaveSlotRecord> {
+}): Promise<{ record: SaveSlotRecord; syncError?: string }> {
   const checksum = computeFastChecksum(params.payloadBase64);
   const now = new Date().toISOString();
   const id = `${params.rom.romHash}:${params.saveType}:${params.slotNumber}`;
@@ -491,7 +704,7 @@ export async function commitSaveSlot(params: {
     lastDigest === checksum &&
     existing.syncStatus === 'synced'
   ) {
-    return existing;
+    return { record: existing };
   }
 
   // Automatically archive previous version before replacing (skip noisy rapid auto-save duplicates)
@@ -538,6 +751,8 @@ export async function commitSaveSlot(params: {
 
   await idbPut('saves', record);
 
+  let syncError: string | undefined;
+
   // Sync directly to remote Cloud Save Vault first (supports up to 64 MB save states cleanly on Vercel)
   const cloudUser = await getCurrentSupabaseUser();
   if (cloudUser) {
@@ -546,19 +761,38 @@ export async function commitSaveSlot(params: {
       record.syncStatus = 'synced';
       lastSyncedSaveDigestBySlot.set(id, checksum);
       await idbPut('saves', record);
+    } else if (cloudResult.error) {
+      syncError = cloudResult.error;
     }
   }
 
-  // Also mirror to Express platform API when under serverless payload limit
-  if (getAuthToken() && record.byteSize <= 2_500_000) {
+  // Also mirror to Express platform API (which also mirrors to Supabase via admin key if browser session wasn't attached)
+  if (getAuthToken() && record.byteSize <= 3_000_000) {
     const platformRes = await pushPlatformCloudSave(record);
     if (platformRes.saved) {
       record.syncStatus = 'synced';
       lastSyncedSaveDigestBySlot.set(id, checksum);
       await idbPut('saves', record);
+      if (platformRes.cloudMirrored) syncError = undefined;
+    } else if (record.syncStatus !== 'synced' && platformRes.error) {
+      syncError = syncError || platformRes.error;
     }
   }
 
+  return { record, syncError: record.syncStatus === 'synced' ? undefined : syncError };
+}
+
+export async function commitSaveSlot(params: {
+  rom: RomEntry;
+  slotNumber: number;
+  slotLabel?: string;
+  saveType: 'sram' | 'state' | 'autosave';
+  payloadBase64: string;
+  byteSize: number;
+  thumbnailDataUrl?: string;
+  skipIfUnchanged?: boolean;
+}): Promise<SaveSlotRecord> {
+  const { record } = await commitSaveSlotWithStatus(params);
   return record;
 }
 
@@ -603,8 +837,13 @@ export async function saveCheatRecord(cheat: CloudCheatRecord): Promise<CloudChe
   if (cloudUser) {
     const res = await pushCheatToSupabase(cloudUser, cheat);
     if (res.ok) {
-      cheat.syncStatus = 'synced';
-      await idbPut('cheats', cheat);
+      const canonicalId = res.id || cheat.id;
+      const updated: CloudCheatRecord = { ...cheat, id: canonicalId, syncStatus: 'synced' };
+      if (canonicalId !== cheat.id) {
+        await idbDelete('cheats', cheat.id).catch(() => {});
+      }
+      await idbPut('cheats', updated);
+      return updated;
     }
   }
   return cheat;
@@ -612,4 +851,19 @@ export async function saveCheatRecord(cheat: CloudCheatRecord): Promise<CloudChe
 
 export async function removeCheatRecord(id: string): Promise<void> {
   await idbDelete('cheats', id);
+  const cloudUser = await getCurrentSupabaseUser();
+  if (cloudUser) {
+    await deleteCheatFromSupabase(cloudUser, id).catch(() => {});
+  }
+}
+
+export async function updateRomSystemId(romId: string, systemId: SystemId): Promise<void> {
+  try {
+    const existing = await idbGet<RomEntry>('roms', romId);
+    if (existing && existing.systemId !== systemId) {
+      await idbPut('roms', { ...existing, systemId });
+    }
+  } catch {
+    // Ignore cache update failure
+  }
 }
