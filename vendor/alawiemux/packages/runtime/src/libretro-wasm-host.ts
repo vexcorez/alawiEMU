@@ -268,7 +268,14 @@ export class LibretroWasmHost {
         config_save_on_exit: false,
         quit_on_close_content: true,
         savestate_thumbnail_enable: false,
-        rewind_enable: shouldEnableRewindForSystem(params.enableRewind, params.systemId),
+        rewind_enable:
+          shouldEnableRewindForSystem(params.enableRewind, params.systemId) &&
+          !(
+            typeof navigator !== 'undefined' &&
+            navigator.maxTouchPoints > 0 &&
+            typeof window !== 'undefined' &&
+            window.innerWidth < 1024
+          ),
         rewind_granularity: 12,
         fastforward_ratio: 3,
         audio_mute_enable: params.muted,

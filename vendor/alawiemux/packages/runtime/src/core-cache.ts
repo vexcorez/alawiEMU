@@ -54,9 +54,7 @@ async function fetchWithPersistentCache(
     if (cache !== null) {
       const hit = await cache.match(url);
       if (hit !== undefined && hit.ok) {
-        const bytes = new Uint8Array(await hit.arrayBuffer());
-        memoryArchiveCache.set(url, bytes);
-        return bytes;
+        return new Uint8Array(await hit.arrayBuffer());
       }
     }
 
@@ -91,8 +89,6 @@ async function fetchWithPersistentCache(
       });
     }
 
-    memoryArchiveCache.set(url, bytes);
-
     if (cache !== null) {
       try {
         await cache.put(
@@ -106,7 +102,10 @@ async function fetchWithPersistentCache(
         );
       } catch (err) {
         console.warn(`CacheStorage write skipped for ${url}:`, err);
+        memoryArchiveCache.set(url, bytes);
       }
+    } else {
+      memoryArchiveCache.set(url, bytes);
     }
     return bytes;
   })();

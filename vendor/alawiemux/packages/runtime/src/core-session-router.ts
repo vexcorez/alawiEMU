@@ -34,6 +34,8 @@ export class CoreSessionRouter {
   private lastLiveTelemetry: RuntimeTelemetry | null = null;
   private libretroContainer: HTMLElement | null = null;
   private demoCanvas: HTMLCanvasElement | null = null;
+  private demoMounted = false;
+  private pendingDemoMount: Parameters<RuntimeWorkerHost['mount']>[0] | null = null;
   private activeShader: ShaderId;
   private muted = false;
   private volume = 0.35;
@@ -95,7 +97,7 @@ export class CoreSessionRouter {
     this.deviceMemoryGb = options.profile.deviceMemoryGb;
     this.enableRewind = options.profile.enableRewind;
     this.maxDpr = options.profile.maxDpr;
-    return this.demoHost.mount({
+    this.pendingDemoMount = {
       canvas: options.canvas,
       shader: this.activeShader,
       sharedInputBuffer: options.sharedInputBuffer,
@@ -104,7 +106,14 @@ export class CoreSessionRouter {
       preferWebGpu: options.profile.preferWebGpu,
       watermark: options.watermark,
       deviceMemoryGb: options.profile.deviceMemoryGb,
-    });
+    };
+    // Lazy-mount demoHost only when a built-in demo cart is actually booted,
+    // saving a Web Worker + WebGL2 context on iOS Safari and mobile PWAs.
+    return {
+      rendererBackend: 'webgl2',
+      transportMode:
+        typeof SharedArrayBuffer !== 'undefined' ? 'shared-array-buffer' : 'transferable',
+    };
   }
 
   applyDeviceProfile(profile: DeviceProfile): void {
@@ -132,6 +141,16 @@ export class CoreSessionRouter {
     this.libretroHost.destroy();
     this.ejsHost.destroy();
     this.backend = 'demo-worker';
+    if (!this.demoMounted && this.pendingDemoMount !== null) {
+      this.demoMounted = true;
+      const mountOpts = this.pendingDemoMount;
+      void this.demoHost.mount(mountOpts).then(() => {
+        if (this.backend === 'demo-worker') {
+          this.demoHost.bootCore(systemId, title, headerSample, savedSram, discs);
+        }
+      });
+      return;
+    }
     this.demoHost.bootCore(systemId, title, headerSample, savedSram, discs);
   }
 
@@ -398,7 +417,11 @@ export class CoreSessionRouter {
     this.preloader.cancel();
     this.libretroHost.destroy();
     this.ejsHost.destroy();
-    await this.demoHost.destroy();
+    if (this.demoMounted) {
+      await this.demoHost.destroy();
+      this.demoMounted = false;
+    }
+    this.pendingDemoMount = null;
     this.libretroContainer = null;
     this.demoCanvas = null;
   }

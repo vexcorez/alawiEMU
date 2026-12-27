@@ -27,6 +27,7 @@ import { inspectRomInWorker, type RomProgressEvent } from './romWorkerClient';
 import { mergeLocalAndCloudRoms } from './statsLogic';
 import {
   deleteRomFromOpfsCache,
+  getRomFileFromOpfsCache,
   readRomFromOpfsCache,
   writeRomToOpfsCache,
   type CloudRomTransferProgress,
@@ -380,6 +381,85 @@ export async function syncRomToCloudVault(
   }
 
   return { ok: false, error: lastError || 'Could not sync cartridge to alawiEMU Cloud Vault.' };
+}
+
+export async function getRomFileOrBinaryWithCloudFallback(
+  rom: RomEntry,
+  onProgress?: (progress: CloudRomTransferProgress) => void
+): Promise<{
+  file: File | null;
+  buffer: ArrayBuffer | null;
+  downloadedFromCloud: boolean;
+  error?: string;
+}> {
+  // 1. Zero-copy OPFS File handle (avoids loading entire ROM into JS heap on iOS Safari)
+  const opfsFile = await getRomFileFromOpfsCache(rom.romHash);
+  if (opfsFile && opfsFile.size > 0) {
+    return { file: opfsFile, buffer: null, downloadedFromCloud: false };
+  }
+
+  // 2. IndexedDB cache hit (upgrade to OPFS and return File handle when supported)
+  const localBuffer = await getRomBinary(rom.id);
+  if (localBuffer) {
+    const savedOpfs = await writeRomToOpfsCache(rom.romHash, localBuffer);
+    if (savedOpfs) {
+      const upgradedFile = await getRomFileFromOpfsCache(rom.romHash);
+      if (upgradedFile && upgradedFile.size > 0) {
+        return { file: upgradedFile, buffer: null, downloadedFromCloud: false };
+      }
+    }
+    return { file: null, buffer: localBuffer, downloadedFromCloud: false };
+  }
+
+  // 3. Fast parallel download from remote Cloud Vault
+  const remoteUser = await getCurrentSupabaseUser();
+  if (remoteUser) {
+    const bucketBuf = await downloadRomFromRemoteBucket(
+      remoteUser,
+      rom.romHash,
+      onProgress,
+      rom.fileSizeBytes
+    );
+    if (bucketBuf && bucketBuf.byteLength > 0) {
+      await cacheCloudRomLocally(rom, bucketBuf);
+      const cachedFile = await getRomFileFromOpfsCache(rom.romHash);
+      if (cachedFile && cachedFile.size > 0) {
+        return { file: cachedFile, buffer: null, downloadedFromCloud: true };
+      }
+      return { file: null, buffer: bucketBuf, downloadedFromCloud: true };
+    }
+  }
+
+  // 4. Express API fallback
+  let apiError: string | undefined;
+  if (getAuthToken()) {
+    const remote = await downloadCloudRomBinary(rom.romHash);
+    if (remote.buffer && remote.buffer.byteLength > 0) {
+      await cacheCloudRomLocally(rom, remote.buffer);
+      const cachedFile = await getRomFileFromOpfsCache(rom.romHash);
+      if (cachedFile && cachedFile.size > 0) {
+        return { file: cachedFile, buffer: null, downloadedFromCloud: true };
+      }
+      return { file: null, buffer: remote.buffer, downloadedFromCloud: true };
+    }
+    apiError = remote.error;
+  }
+
+  if (getAuthToken() || remoteUser) {
+    return {
+      file: null,
+      buffer: null,
+      downloadedFromCloud: false,
+      error: apiError || 'Cartridge binary not found in Cloud Vault.',
+    };
+  }
+
+  return {
+    file: null,
+    buffer: null,
+    downloadedFromCloud: false,
+    error: 'Sign in to download this cartridge from your alawiEMU Cloud Vault.',
+  };
 }
 
 export async function getRomBinaryWithCloudFallback(

@@ -72,6 +72,11 @@ export class VirtualFileSystem {
     return blockSource;
   }
 
+  unmount(path: string): void {
+    this.cache.invalidateKey(path);
+    this.mounted.delete(path);
+  }
+
   open(path: string): VfsFileHandle {
     const entry = this.mounted.get(path);
     if (entry === undefined) {

@@ -177,14 +177,23 @@ export async function writeRomToOpfsCache(
   }
 }
 
-export async function readRomFromOpfsCache(romHash: string): Promise<ArrayBuffer | null> {
+export async function getRomFileFromOpfsCache(romHash: string): Promise<File | null> {
   const safeHash = romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length < 16) return null;
   try {
     const dir = await getOpfsRomsDirectory(false);
     if (!dir) return null;
     const fileHandle = await dir.getFileHandle(`${safeHash}.bin`, { create: false });
-    const file = await fileHandle.getFile();
+    return await fileHandle.getFile();
+  } catch {
+    return null;
+  }
+}
+
+export async function readRomFromOpfsCache(romHash: string): Promise<ArrayBuffer | null> {
+  const file = await getRomFileFromOpfsCache(romHash);
+  if (!file) return null;
+  try {
     return await file.arrayBuffer();
   } catch {
     return null;

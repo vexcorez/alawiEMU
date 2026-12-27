@@ -241,14 +241,20 @@ export class AlawiEMUx {
       this.fingerprint = effectiveFingerprint;
       this.lastSramPollFrame = 0;
 
-      await this.router.bootLibretroCore({
-        systemId: effectiveSystemId,
-        romFileName: mounted.romFileName,
-        romPayload: mounted.romPayload,
-        companionFiles: mounted.companionFiles,
-        biosFiles: this.vfs.getMountedBiosFiles(),
-        savedSram: options?.initialSram ?? mounted.savedSram,
-      });
+      try {
+        await this.router.bootLibretroCore({
+          systemId: effectiveSystemId,
+          romFileName: mounted.romFileName,
+          romPayload: mounted.romPayload,
+          companionFiles: mounted.companionFiles,
+          biosFiles: this.vfs.getMountedBiosFiles(),
+          savedSram: options?.initialSram ?? mounted.savedSram,
+        });
+      } finally {
+        // Release full ROM buffer from VFS immediately after core copies it into WASM MEMFS
+        this.vfs.unmount(`/rom/${mounted.romFileName}`);
+        this.vfs.clearCache();
+      }
 
       await this.pluginManager.notifyCoreBoot(effectiveFingerprint);
       this.emitter.emit('cartridgeLoaded', effectiveFingerprint);

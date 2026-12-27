@@ -15,9 +15,7 @@ export async function inflateDeflateRaw(compressed: Uint8Array): Promise<Uint8Ar
   }
   const stream = new DecompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
-  const inputChunk = new Uint8Array(compressed.byteLength);
-  inputChunk.set(compressed);
-  void writer.write(inputChunk).then(() => writer.close());
+  void writer.write(compressed as BufferSource).then(() => writer.close());
 
   const reader = stream.readable.getReader();
   const parts: Uint8Array[] = [];
@@ -31,9 +29,11 @@ export async function inflateDeflateRaw(compressed: Uint8Array): Promise<Uint8Ar
 
   const output = new Uint8Array(totalBytes);
   let offset = 0;
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
     output.set(part, offset);
     offset += part.byteLength;
+    parts[i] = new Uint8Array(0);
   }
   return output;
 }

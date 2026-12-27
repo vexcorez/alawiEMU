@@ -150,16 +150,16 @@ export class EjsWasmHost {
       const extracted = await extractEjs7zCore(archiveBytes);
       const createRuntime = await loadEjsFactoryScript(extracted.jsBytes, spec.coreName);
 
-      const wasmCopy = new Uint8Array(extracted.wasmBytes.byteLength);
-      wasmCopy.set(extracted.wasmBytes);
-      const wasmUrl = URL.createObjectURL(new Blob([wasmCopy], { type: 'application/wasm' }));
+      const wasmUrl = URL.createObjectURL(
+        new Blob([extracted.wasmBytes as BlobPart], { type: 'application/wasm' })
+      );
       this.blobUrls.push(wasmUrl);
 
       let threadUrl = '';
       if (extracted.threadWorkerBytes !== undefined) {
-        const tCopy = new Uint8Array(extracted.threadWorkerBytes.byteLength);
-        tCopy.set(extracted.threadWorkerBytes);
-        threadUrl = URL.createObjectURL(new Blob([tCopy], { type: 'application/javascript' }));
+        threadUrl = URL.createObjectURL(
+          new Blob([extracted.threadWorkerBytes as BlobPart], { type: 'application/javascript' })
+        );
         this.blobUrls.push(threadUrl);
       }
 
@@ -217,6 +217,11 @@ export class EjsWasmHost {
 
       runtimeModule = mod;
       this.module = mod;
+      // Compiled WASM & worker blobs are no longer needed once Emscripten initializes
+      URL.revokeObjectURL(wasmUrl);
+      if (threadUrl) URL.revokeObjectURL(threadUrl);
+      this.blobUrls = this.blobUrls.filter((u) => u !== wasmUrl && u !== threadUrl);
+
       const fn = bindEjsCoreFunctions(mod);
       this.fn = fn;
 
@@ -224,7 +229,16 @@ export class EjsWasmHost {
         writeFileRecursive(mod.FS, settingPath, coreOptions.text);
       }
 
-      const retroCfg = buildEjsRetroArchCfg(params.muted, params.enableRewind, params.systemId);
+      const isMobileTouch =
+        typeof navigator !== 'undefined' &&
+        navigator.maxTouchPoints > 0 &&
+        typeof window !== 'undefined' &&
+        window.innerWidth < 1024;
+      const allowRewind =
+        params.enableRewind &&
+        !isMobileTouch &&
+        !(params.deviceMemoryGb !== null && params.deviceMemoryGb <= 4);
+      const retroCfg = buildEjsRetroArchCfg(params.muted, allowRewind, params.systemId);
       writeFileRecursive(mod.FS, '/home/web_user/.config/retroarch/retroarch.cfg', retroCfg);
       writeFileRecursive(mod.FS, '/home/web_user/retroarch/userdata/retroarch.cfg', retroCfg);
       writeFileRecursive(mod.FS, '/retroarch.cfg', retroCfg);

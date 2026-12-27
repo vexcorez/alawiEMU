@@ -78,7 +78,7 @@ import {
   commitSaveSlotWithStatus,
   deleteSaveSlot,
   detectDeviceLabel,
-  getRomBinaryWithCloudFallback,
+  getRomFileOrBinaryWithCloudFallback,
   hydrateSavePayload,
   listCheatsForRom,
   listLocalSaveBackups,
@@ -722,8 +722,8 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         await destroyChainRef.current.catch(() => {});
         if (isStale()) return;
 
-        const [romResult, existingSaves] = await Promise.all([
-          getRomBinaryWithCloudFallback(currentRom, (prog) => {
+        const [romResultRaw, existingSaves] = await Promise.all([
+          getRomFileOrBinaryWithCloudFallback(currentRom, (prog) => {
             if (!isStale()) {
               setChunkProgress(prog);
               setBootMessage(
@@ -735,12 +735,17 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         ]);
         if (isStale()) return;
 
+        let romFile = romResultRaw.file;
+        let romBuffer = romResultRaw.buffer;
+        const downloadedFromCloud = romResultRaw.downloadedFromCloud;
+        const romError = romResultRaw.error;
+
         setChunkProgress(null);
         setSaves(existingSaves);
 
-        if (!romResult.buffer) {
+        if (!romFile && !romBuffer) {
           setEngineError(
-            romResult.error ||
+            romError ||
               'ROM binary not found locally or in your Cloud Vault. Re-import this cartridge.'
           );
           return;
@@ -772,19 +777,28 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         if (!isStale()) setStoredBios(mountedBios);
 
         const targetSystemId = (sys.alawiCoreSystemId ?? undefined) as AlawiSystemId | undefined;
-        const mountedFingerprint = await engine.loadCartridge(
-          {
-            kind: 'bytes',
-            bytes: new Uint8Array(romResult.buffer),
-            fileName: currentRom.filename,
-          },
-          {
-            initialSram: initialSramBytes,
-            ...(targetSystemId
-              ? { systemIdOverride: targetSystemId, fallbackSystemId: targetSystemId }
-              : {}),
-          }
-        );
+        const loadInput = romFile
+          ? {
+              kind: 'file' as const,
+              file: new File([romFile], currentRom.filename, {
+                type: 'application/octet-stream',
+              }),
+            }
+          : {
+              kind: 'bytes' as const,
+              bytes: new Uint8Array(romBuffer!),
+              fileName: currentRom.filename,
+            };
+        // Release local buffer references promptly so GC can free RAM on iOS Safari
+        romFile = null;
+        romBuffer = null;
+
+        const mountedFingerprint = await engine.loadCartridge(loadInput, {
+          initialSram: initialSramBytes,
+          ...(targetSystemId
+            ? { systemIdOverride: targetSystemId, fallbackSystemId: targetSystemId }
+            : {}),
+        });
         if (isStale()) return;
 
         touchState.loadForSystem(mountedFingerprint.systemId);
@@ -805,7 +819,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         setCoreReady(true);
 
         // Notify parent AFTER boot completes so library refresh never interrupts mounting
-        if (romResult.downloadedFromCloud) {
+        if (downloadedFromCloud) {
           flashStatus('Cached cartridge locally in OPFS for instant future launches.');
           onRomCachedRef.current?.();
         } else if (initialSramBytes) {
