@@ -32,7 +32,7 @@ import {
 import { DinoSprite } from './DinoSprite';
 import { RevealBlock, TactileButton } from './MotionPrimitives';
 
-const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
+const BRAND_ICON_SRC = '/brand/rex-mascot.png';
 
 interface AuthViewProps {
   initialMode: 'signup' | 'login';

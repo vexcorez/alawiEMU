@@ -1,5 +1,4 @@
 import type React from 'react';
-import GlassSurfaceImpl from './GlassSurface.jsx';
 import AnimatedListImpl from './AnimatedList.jsx';
 import CardNavImpl from './CardNav.jsx';
 import HoldButtonImpl from './HoldButton.jsx';
@@ -10,7 +9,6 @@ import type {
   AnimatedListItem,
   AnimatedListProps,
   CardNavProps,
-  GlassSurfaceProps,
   HoldButtonProps,
   MagnetProps,
 } from './types';
@@ -24,12 +22,10 @@ export type {
   CardNavItem,
   CardNavLink,
   CardNavProps,
-  GlassSurfaceProps,
   HoldButtonProps,
   MagnetProps,
 } from './types';
 
-export const GlassSurface = GlassSurfaceImpl as unknown as React.FC<GlassSurfaceProps>;
 export const AnimatedList = AnimatedListImpl as unknown as <
   T extends AnimatedListItem = AnimatedListItem,
 >(

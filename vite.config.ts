@@ -18,7 +18,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png',
+          'brand/rex-mascot.png',
         ],
         manifest: {
           id: '/',

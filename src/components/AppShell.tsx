@@ -18,7 +18,7 @@ import { FlowPageTransition, SPRING_BOUNCY } from './MotionPrimitives';
 import { PWAInstallButton, OfflineIndicator } from './PWAInstallButton';
 import { CardNav, type CardNavItem } from './reactbits';
 
-const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
+const BRAND_ICON_SRC = '/brand/rex-mascot.png';
 
 export type AppRoute =
   | 'home'

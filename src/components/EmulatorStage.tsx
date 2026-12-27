@@ -124,7 +124,7 @@ import {
 import { CartridgeInsertFrame, SlideDrawer, TactileButton } from './MotionPrimitives';
 import { AnimatedList, HoldButton } from './reactbits';
 
-const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
+const BRAND_ICON_SRC = '/brand/rex-mascot.png';
 
 type CommandRailTab = 'saves' | 'couch' | 'soullink' | 'cloud';
 type CanvasPopover = 'video' | 'settings' | 'ports' | 'saves' | 'volume' | null;

@@ -23,7 +23,7 @@ import {
 } from './MotionPrimitives';
 import { AnimatedContent } from './reactbits';
 
-const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
+const BRAND_ICON_SRC = '/brand/rex-mascot.png';
 
 const FEATURED_CONSOLES: SystemId[] = ['gba', 'nds', 'n64', 'snes', 'psx', 'nes', 'gbc', 'md', 'psp', 'sms', 'gg', 'arcade_mame'];
 
