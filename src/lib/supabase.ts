@@ -671,7 +671,7 @@ export async function pushCheatToSupabase(
     system_id: cheat.systemId,
     name: sanitizePlainText(cheat.name, 100),
     code_format: cheat.codeFormat,
-    code_value: sanitizePlainText(cheat.codeValue, 120),
+    code_value: sanitizePlainText(cheat.codeValue, 2048),
     enabled: cheat.enabled,
     created_at: cheat.createdAt,
   };

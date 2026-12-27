@@ -18,5 +18,9 @@ export { VirtualFileSystem } from './virtual-filesystem';
 export type { VirtualFileSystemOptions } from './virtual-filesystem';
 export { extractZipEntryBytes, inflateDeflateRaw, readZipDirectory } from './zip-archive';
 export type { ZipEntryHeader } from './zip-archive';
-export { extractRomArchiveFromZip, extractRomFromZip } from './zip-rom-extractor';
+export {
+  detectZipArchiveSystem,
+  extractRomArchiveFromZip,
+  extractRomFromZip,
+} from './zip-rom-extractor';
 export type { ExtractedZipArchive, ExtractedZipRom } from './zip-rom-extractor';

@@ -28,7 +28,9 @@
   --radius-pill: 9999px;
 
   --ease-spatial: cubic-bezier(0.22, 1, 0.36, 1);
-  --duration-tactile: 160ms;
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-tactile: 180ms;
 }
 
 .liquid-glass {
@@ -119,10 +121,22 @@
 }
 
 /* Flowing hub atmospheric surface & interactive bento chrome */
+@keyframes ambientDrift {
+  0%, 100% {
+    background-position: 0% 0%, 100% 100%, 50% 50%;
+  }
+  50% {
+    background-position: 6% 4%, 94% 96%, 48% 54%;
+  }
+}
+
 .hub-ambient-bg {
   background-image:
-    radial-gradient(ellipse 65% 45% at 10% -5%, rgba(249, 115, 22, 0.08), transparent 60%),
-    radial-gradient(ellipse 55% 40% at 92% 95%, rgba(34, 197, 94, 0.06), transparent 60%);
+    radial-gradient(ellipse 68% 48% at 10% -5%, rgba(249, 115, 22, 0.12), transparent 62%),
+    radial-gradient(ellipse 58% 44% at 92% 95%, rgba(34, 197, 94, 0.08), transparent 60%),
+    radial-gradient(ellipse 46% 36% at 50% 42%, rgba(249, 115, 22, 0.04), transparent 70%);
+  background-size: 130% 130%, 130% 130%, 120% 120%;
+  animation: ambientDrift 18s ease-in-out infinite;
 }
 
 .bento-tile {
@@ -131,9 +145,9 @@
   border: 1px solid rgba(15, 23, 42, 0.09);
   background: #ffffff;
   transition:
-    transform 240ms var(--ease-spatial),
-    border-color 220ms var(--ease-spatial),
-    box-shadow 240ms var(--ease-spatial),
+    transform 320ms var(--ease-bounce),
+    border-color 220ms var(--ease-fluid),
+    box-shadow 260ms var(--ease-fluid),
     background-color 220ms ease;
 }
 
@@ -141,26 +155,30 @@
   border-color: rgba(255, 255, 255, 0.08);
   background: linear-gradient(180deg, rgba(26, 28, 35, 0.94) 0%, rgba(18, 20, 26, 0.96) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 12px 32px -18px rgba(0, 0, 0, 0.75);
 }
 
 @media (hover: hover) {
   .bento-tile:hover {
-    transform: translateY(-2px);
-    border-color: rgba(249, 115, 22, 0.32);
+    transform: translateY(-4px) scale(1.008);
+    border-color: rgba(249, 115, 22, 0.38);
     box-shadow:
-      0 18px 40px -20px rgba(0, 0, 0, 0.35),
-      0 0 0 1px rgba(249, 115, 22, 0.1);
+      0 22px 46px -18px rgba(0, 0, 0, 0.38),
+      0 0 0 1px rgba(249, 115, 22, 0.14);
   }
 
   .dark .bento-tile:hover {
-    border-color: rgba(249, 115, 22, 0.38);
+    border-color: rgba(249, 115, 22, 0.44);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.09),
-      0 22px 48px -20px rgba(0, 0, 0, 0.85),
-      0 0 24px -10px rgba(249, 115, 22, 0.22);
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 26px 52px -18px rgba(0, 0, 0, 0.88),
+      0 0 32px -8px rgba(249, 115, 22, 0.28);
   }
+}
+
+.bento-tile:active {
+  transform: scale(0.988);
 }
 
 @keyframes hubPulse {
@@ -182,26 +200,27 @@
 button:not(:disabled):not(.card-nav__menu):not(.card-nav__cta):not(.hold-button):not(.no-lift),
 a[class*="rounded"]:not(.card-nav__logo):not(.card-nav__link) {
   transition:
-    transform var(--duration-tactile) var(--ease-spatial),
+    transform 260ms var(--ease-bounce),
     background-color 180ms ease,
     border-color 180ms ease,
-    box-shadow 180ms ease,
+    box-shadow 200ms var(--ease-fluid),
     color 160ms ease,
     opacity 160ms ease;
 }
 
 @media (hover: hover) {
   button:not(:disabled):not(.card-nav__menu):not(.card-nav__cta):not(.hold-button):not(.no-lift):hover {
-    transform: translateY(-1px);
+    transform: translateY(-1.5px) scale(1.015);
   }
 }
 
 button:not(:disabled):not(.card-nav__menu):not(.hold-button):not(.no-lift):active {
-  transform: scale(0.97);
+  transform: scale(0.94);
 }
 
 .low-end-mode .hub-ambient-bg {
   background-image: none !important;
+  animation: none !important;
 }
 
 .low-end-mode .bento-tile,
@@ -228,6 +247,7 @@ button:not(:disabled):not(.card-nav__menu):not(.hold-button):not(.no-lift):activ
 
 @media (prefers-reduced-motion: reduce) {
   .hub-pulse,
+  .hub-ambient-bg,
   .skeleton-shimmer {
     animation: none !important;
   }

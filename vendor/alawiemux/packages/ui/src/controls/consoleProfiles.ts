@@ -194,6 +194,13 @@ export const CONSOLE_CONTROL_PROFILES: Readonly<
         defaultGamepadButton: 7,
       },
       {
+        bit: 'R3',
+        label: 'C-Down',
+        shortLabel: 'C-D',
+        defaultKey: 'KeyK',
+        defaultGamepadButton: 11,
+      },
+      {
         bit: 'START',
         label: 'Start',
         shortLabel: 'Start',

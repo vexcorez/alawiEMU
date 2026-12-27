@@ -33,7 +33,7 @@ import { BIG_ROM_THRESHOLD_BYTES, USER_CLOUD_ROM_QUOTA_BYTES } from '../lib/clou
 import { formatDurationCompact } from '../lib/statsLogic';
 import { CONSOLE_SYSTEMS, SYSTEM_LIST, VENDOR_ORDER, type ConsoleVendor, type SystemId } from '../lib/systems';
 import { DinoSprite } from './DinoSprite';
-import { TactileButton } from './MotionPrimitives';
+import { BouncyCard, StaggerContainer, StaggerItem, TactileButton } from './MotionPrimitives';
 import { AnimatedList, Magnet } from './reactbits';
 
 type StatusFilter = 'all' | 'favorites' | CompletionStatus;
@@ -764,7 +764,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {/* Game Collection: Clean Cover Shelf View */}
           {listRoms.length > 0 && viewMode === 'shelf' && (
             <section aria-label="Game shelf">
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+              <StaggerContainer className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
                 {filteredRoms.map((rom) => {
                   const sys = CONSOLE_SYSTEMS[rom.systemId];
                   const meta = gameMetaMap[rom.romHash];
@@ -778,7 +778,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   const isBusy = syncingRomId === rom.id;
 
                   return (
-                    <article key={rom.id} className="group flex flex-col gap-2.5">
+                    <StaggerItem key={rom.id}>
+                    <article className="group flex flex-col gap-2.5">
+                      <BouncyCard className="w-full">
                       <div
                         onClick={() => onLaunchRom(rom)}
                         role="button"
@@ -787,7 +789,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           if (e.key === 'Enter' || e.key === ' ') onLaunchRom(rom);
                         }}
                         style={{ backgroundColor: shell.shellBg }}
-                        className="relative w-full aspect-[3/4] rounded-xl border border-black/30 dark:border-white/10 shadow-md overflow-hidden cursor-pointer transition-transform duration-200 group-hover:-translate-y-1 flex flex-col justify-between"
+                        className="relative w-full aspect-[3/4] rounded-xl border border-black/30 dark:border-white/10 shadow-md overflow-hidden cursor-pointer flex flex-col justify-between"
                       >
                         {coverSrc ? (
                           <img
@@ -845,6 +847,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           </span>
                         </div>
                       </div>
+                      </BouncyCard>
 
                       <div className="flex items-start justify-between gap-2 px-0.5">
                         <button
@@ -888,9 +891,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         </div>
                       </div>
                     </article>
+                    </StaggerItem>
                   );
                 })}
-              </div>
+              </StaggerContainer>
             </section>
           )}
 

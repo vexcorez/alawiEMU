@@ -16,7 +16,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { formatByteSize, type SaveSlotRecord } from '../lib/emulatorLogic';
-import { saveCheatRecord, type RomEntry } from '../lib/localDb';
+import { saveCheatRecord, updateRomSystemId, type RomEntry } from '../lib/localDb';
 import { generateUuid } from '../lib/supabase';
 import type {
   CommunityCheatCode,
@@ -27,7 +27,7 @@ import type {
 import { sanitizeCoverUrl } from '../lib/romSanitizer';
 import { formatDurationCompact } from '../lib/statsLogic';
 import { fetchCommunityCheatsForRom } from '../lib/supabase';
-import { CONSOLE_SYSTEMS, type CheatFormat } from '../lib/systems';
+import { CONSOLE_SYSTEMS, SYSTEM_LIST, VENDOR_ORDER, type CheatFormat, type SystemId } from '../lib/systems';
 import { RevealBlock, TactileButton } from './MotionPrimitives';
 
 interface GameDetailViewProps {
@@ -64,6 +64,7 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
 }) => {
   const sys = CONSOLE_SYSTEMS[rom.systemId];
   const [customTitle, setCustomTitle] = useState(metadata?.customTitle || rom.title);
+  const [selectedSystemId, setSelectedSystemId] = useState<SystemId>(rom.systemId);
   const [status, setStatus] = useState<CompletionStatus>(metadata?.status || 'backlog');
   const [favorite, setFavorite] = useState(Boolean(metadata?.favorite));
   const [rating, setRating] = useState<number | null>(metadata?.rating ?? null);
@@ -85,6 +86,7 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
   // Sync form fields only when the cartridge changes or remote timestamp updates
   useEffect(() => {
     setCustomTitle(metadata?.customTitle || rom.title);
+    setSelectedSystemId(rom.systemId);
     setStatus(metadata?.status || 'backlog');
     setFavorite(Boolean(metadata?.favorite));
     setRating(metadata?.rating ?? null);
@@ -179,9 +181,12 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
     }
 
     try {
+      if (selectedSystemId !== rom.systemId) {
+        await updateRomSystemId(rom.id, selectedSystemId);
+      }
       const result = await onSaveMetadata({
         romHash: rom.romHash,
-        systemId: rom.systemId,
+        systemId: selectedSystemId,
         title: rom.title,
         customTitle: customTitle.trim() || rom.title,
         customArtworkUrl: safeArtwork || undefined,
@@ -479,6 +484,28 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
                 ))}
               </select>
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="game-system-override" className="block text-xs font-medium text-neutral-500 mb-1.5">
+              Console Core Override (fix misdetected .zip / .iso / .bin ROMs)
+            </label>
+            <select
+              id="game-system-override"
+              value={selectedSystemId}
+              onChange={(e) => setSelectedSystemId(e.target.value as SystemId)}
+              className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-sm"
+            >
+              {VENDOR_ORDER.map((vendor) => (
+                <optgroup key={vendor} label={vendor}>
+                  {SYSTEM_LIST.filter((s) => s.vendor === vendor).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.shortName})
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2">

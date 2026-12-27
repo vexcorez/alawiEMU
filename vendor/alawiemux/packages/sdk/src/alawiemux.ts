@@ -299,6 +299,26 @@ export class AlawiEMUx {
     this.router.pushInput(this.input.getMask(), active, normX, normY);
   }
 
+  setAnalogAxes(lx: number, ly: number, rx: number, ry: number): void {
+    this.router.setAnalogAxes(lx, ly, rx, ry);
+  }
+
+  setKeyboardPassthrough(enabled: boolean): void {
+    this.router.setKeyboardPassthrough(enabled);
+  }
+
+  toggleDiscTray(): void {
+    this.router.toggleDiscTray();
+  }
+
+  nextDisc(): void {
+    this.router.nextDisc();
+  }
+
+  prevDisc(): void {
+    this.router.prevDisc();
+  }
+
   async saveState(slot: number, label?: string): Promise<SaveStateSlot> {
     if (this.fingerprint === null) {
       throw new Error('INVALID_STATE: Cannot save state without an active cartridge');

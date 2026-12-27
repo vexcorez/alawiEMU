@@ -23,6 +23,8 @@ test('GET /api/health returns beta operational status without secret config leak
   await withServer(async (baseUrl) => {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin');
+    assert.equal(res.headers.get('cross-origin-embedder-policy'), 'credentialless');
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.ok, true);
     assert.equal(body.status, 'operational');

@@ -68,10 +68,23 @@ export function generatePartyCode(): string {
   return out;
 }
 
+const TURN_URL = (import.meta.env.VITE_TURN_URL || '').trim();
+const TURN_USERNAME = (import.meta.env.VITE_TURN_USERNAME || '').trim();
+const TURN_CREDENTIAL = (import.meta.env.VITE_TURN_CREDENTIAL || '').trim();
+
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    ...(TURN_URL
+      ? [
+          {
+            urls: TURN_URL,
+            ...(TURN_USERNAME ? { username: TURN_USERNAME } : {}),
+            ...(TURN_CREDENTIAL ? { credential: TURN_CREDENTIAL } : {}),
+          },
+        ]
+      : []),
   ],
 };
 

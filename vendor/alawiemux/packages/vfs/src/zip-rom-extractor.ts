@@ -66,8 +66,9 @@ const CONSOLE_ROM_EXTENSIONS = new Set([
   '.m3u',
 ]);
 
+const DOS_ARCHIVE_EXTENSIONS = new Set(['.exe', '.com', '.bat', '.dosz']);
 const DISC_SHEET_EXTENSIONS = new Set(['.m3u', '.cue']);
-const DISC_IMAGE_EXTENSIONS = new Set(['.chd', '.pbp', '.iso', '.cso', '.bin', '.img']);
+const DISC_IMAGE_EXTENSIONS = new Set(['.chd', '.pbp', '.iso', '.cso', '.bin', '.img', '.mdf']);
 const UNAMBIGUOUS_CONSOLE_EXTS = new Set([
   '.nes',
   '.unf',
@@ -161,6 +162,8 @@ export async function extractRomArchiveFromZip(
   if (candidates.length === 1) {
     const only = candidates[0];
     if (only === undefined || DISC_SHEET_EXTENSIONS.has(only.ext)) return null;
+    // Do NOT extract small standalone .bin files (likely arcade chip dumps in MAME/CPS/Neo Geo zips)
+    if (only.ext === '.bin' && only.header.uncompressedSize <= 2 * 1024 * 1024) return null;
     const primary = await extractCandidate(zipBytes, only);
     return primary !== null ? { primary, companions: [] } : null;
   }
@@ -197,6 +200,24 @@ export async function extractRomArchiveFromZip(
     return primary !== null ? { primary, companions: [] } : null;
   }
 
+  return null;
+}
+
+/**
+ * Inspects a ZIP archive that was NOT unpacked as a single console ROM and returns
+ * 'dos' if it contains DOS executables (.exe/.com/.bat/.dosz), or null otherwise
+ * (leaving arcade MAME/CPS/Neo Geo ROM sets intact).
+ */
+export function detectZipArchiveSystem(zipBytes: Uint8Array): 'dos' | null {
+  const entries = readZipDirectory(zipBytes);
+  if (entries === null) return null;
+  for (const header of entries) {
+    if (header.fullName.endsWith('/') || header.baseName.startsWith('.')) continue;
+    const ext = getExt(header.baseName);
+    if (DOS_ARCHIVE_EXTENSIONS.has(ext)) {
+      return 'dos';
+    }
+  }
   return null;
 }
 

@@ -70,8 +70,12 @@ function inferFromExtension(fileName: string): SystemId | null {
     ['.pbp', 'ps1'],
     ['.chd', 'ps1'],
     ['.cue', 'ps1'],
+    ['.m3u', 'ps1'],
     ['.iso', 'ps1'],
     ['.img', 'ps1'],
+    ['.mdf', 'saturn'],
+    ['.ccd', 'pce'],
+    ['.neo', 'arcade_neogeo'],
     ['.bin', 'genesis'],
     ['.cso', 'psp'],
     ['.pce', 'pce'],
@@ -95,13 +99,16 @@ function inferFromExtension(fileName: string): SystemId | null {
     ['.d81', 'c128'],
     ['.mx1', 'msx'],
     ['.mx2', 'msx'],
+    ['.dsk', 'msx'],
     ['.adf', 'amiga'],
+    ['.hdf', 'amiga'],
     ['.tzx', 'zxspectrum'],
     ['.tap', 'zxspectrum'],
     ['.tic', 'tic80'],
     ['.wasm', 'wasm4'],
     ['.w4', 'wasm4'],
     ['.zip', 'arcade_mame'],
+    ['.7z', 'arcade_mame'],
   ];
 
   for (const [ext, sys] of extMap) {
@@ -209,6 +216,86 @@ export function inspectHeaderBytes(header: Uint8Array, fileName: string): Signat
       internalTitle: title,
       region: decodeCleanAscii(header, 0x1f0, 3) || 'World',
       matchedRule: 'Sega Mega Drive header (0x100)',
+    };
+  }
+
+  // Sega CD ("SEGADISC" / "SEGABOOT" at 0x00, 0x10, or raw 2352-byte 0x18)
+  for (const scdOff of [0x00, 0x10, 0x18]) {
+    const sig = decodeCleanAscii(header, scdOff, 8);
+    if (sig === 'SEGADISC' || sig === 'SEGABOOT') {
+      return {
+        systemId: 'segacd',
+        internalTitle: fileName.replace(/\.[^.]+$/, ''),
+        region: 'World',
+        matchedRule: 'Sega CD boot sector signature',
+      };
+    }
+  }
+
+  // Sega Saturn ("SEGA SEGASATURN" at 0x00, 0x10, or raw 2352-byte 0x18)
+  for (const satOff of [0x00, 0x10, 0x18]) {
+    const sig = decodeCleanAscii(header, satOff, 15);
+    if (sig === 'SEGA SEGASATURN') {
+      return {
+        systemId: 'saturn',
+        internalTitle: decodeCleanAscii(header, satOff + 0x60, 48) || fileName.replace(/\.[^.]+$/, ''),
+        region: 'World',
+        matchedRule: 'Sega Saturn disc header',
+      };
+    }
+  }
+
+  // 3DO Opera filesystem signature (01 5A 5A 5A 5A 5A 01)
+  for (const tdoOff of [0x00, 0x10]) {
+    if (matchesBytes(header, tdoOff, [0x01, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x01])) {
+      return {
+        systemId: '3do',
+        internalTitle: fileName.replace(/\.[^.]+$/, ''),
+        region: 'World',
+        matchedRule: '3DO Opera disc header',
+      };
+    }
+  }
+
+  // NEC PC-FX Hu_CD signature ("PC-FX:Hu_CD")
+  for (const pcfxOff of [0x00, 0x10]) {
+    if (decodeCleanAscii(header, pcfxOff, 11) === 'PC-FX:Hu_CD') {
+      return {
+        systemId: 'pcfx',
+        internalTitle: fileName.replace(/\.[^.]+$/, ''),
+        region: 'JP',
+        matchedRule: 'PC-FX Hu_CD disc signature',
+      };
+    }
+  }
+
+  // Atari 7800 ("ATARI7800" at 0x01)
+  if (decodeCleanAscii(header, 1, 9) === 'ATARI7800') {
+    return {
+      systemId: 'a7800',
+      internalTitle: fileName.replace(/\.[^.]+$/, ''),
+      region: 'World',
+      matchedRule: 'ATARI7800 ROM header',
+    };
+  }
+
+  // Neo Geo .neo cartridge ("NEO\x01")
+  if (matchesBytes(header, 0, [0x4e, 0x45, 0x4f, 0x01])) {
+    return {
+      systemId: 'arcade_neogeo',
+      internalTitle: fileName.replace(/\.[^.]+$/, ''),
+      region: 'World',
+      matchedRule: 'Neo Geo .neo header',
+    };
+  }
+
+  // DOS MZ executable
+  if (matchesBytes(header, 0, [0x4d, 0x5a]) && /\.exe$/i.test(fileName)) {
+    return {
+      systemId: 'dos',
+      internalTitle: fileName.replace(/\.[^.]+$/, ''),
+      region: 'World',
+      matchedRule: 'DOS MZ executable',
     };
   }
 

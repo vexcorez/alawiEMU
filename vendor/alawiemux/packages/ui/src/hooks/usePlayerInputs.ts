@@ -243,6 +243,12 @@ export function usePlayerInputs(
         const btn = (idx: number) => activePad.buttons[idx]?.pressed === true;
         const axisX = activePad.axes[0] ?? 0;
         const axisY = activePad.axes[1] ?? 0;
+        const rightAxisX = activePad.axes[2] ?? 0;
+        const rightAxisY = activePad.axes[3] ?? 0;
+        const dz = (v: number) => (Math.abs(v) < 0.12 ? 0 : v);
+        if (!callbacksRef.current.menuOpen) {
+          engine.setAnalogAxes(dz(axisX), dz(axisY), dz(rightAxisX), dz(rightAxisY));
+        }
 
         let mask = 0;
         for (const [action, buttonIdx] of Object.entries(activeBindings.gamepad)) {

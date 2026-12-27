@@ -288,4 +288,21 @@ test('detectRomSystem recognizes expanded 42-system extensions and headers', () 
   assert.equal(detectRomSystem('klonoa.wsc', new Uint8Array(64)).systemId, 'wswan');
   assert.equal(detectRomSystem('combat.a26', new Uint8Array(64)).systemId, 'a2600');
   assert.equal(detectRomSystem('ninjago.a78', new Uint8Array(64)).systemId, 'a7800');
+
+  // Sega CD, Sega Saturn, 3DO, PC-FX magic bytes must NOT be misrouted as PS1
+  const segacdHeader = new Uint8Array(0x40);
+  segacdHeader.set(Array.from('SEGADISC').map((c) => c.charCodeAt(0)), 0x10);
+  assert.equal(detectRomSystem('sonic_cd.bin', segacdHeader).systemId, 'segacd');
+
+  const saturnHeader = new Uint8Array(0x80);
+  saturnHeader.set(Array.from('SEGA SEGASATURN').map((c) => c.charCodeAt(0)), 0x10);
+  assert.equal(detectRomSystem('nights.iso', saturnHeader).systemId, 'saturn');
+
+  const tdoHeader = new Uint8Array(0x40);
+  tdoHeader.set([0x01, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x01], 0x00);
+  assert.equal(detectRomSystem('roadrash.iso', tdoHeader).systemId, '3do');
+
+  // Multi-line '+'-joined RetroArch cheat codes & GB Game Genie format
+  assert.equal(validateCheatCode('action-replay', '0202450C:03E7+02024510:03E7').valid, true);
+  assert.equal(validateCheatCode('game-genie', '00F-12A-E69').valid, true);
 });

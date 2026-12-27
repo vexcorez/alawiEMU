@@ -197,8 +197,11 @@ export async function importRomFile(
   };
 
   await idbPut('roms', entry);
-  await idbPut('rom_blobs', { id: entry.id, buffer });
-  void writeRomToOpfsCache(entry.romHash, buffer);
+  // Store ROM binary once: OPFS first, fall back to IndexedDB rom_blobs only when OPFS is unavailable
+  const storedInOpfs = await writeRomToOpfsCache(entry.romHash, buffer);
+  if (!storedInOpfs) {
+    await idbPut('rom_blobs', { id: entry.id, buffer });
+  }
   return entry;
 }
 
@@ -231,8 +234,10 @@ export async function importRomBuffer(params: {
     isDemoCartridge: params.isDemoCartridge,
   };
   await idbPut('roms', entry);
-  await idbPut('rom_blobs', { id: entry.id, buffer: params.buffer });
-  void writeRomToOpfsCache(entry.romHash, params.buffer);
+  const storedInOpfs = await writeRomToOpfsCache(entry.romHash, params.buffer);
+  if (!storedInOpfs) {
+    await idbPut('rom_blobs', { id: entry.id, buffer: params.buffer });
+  }
   return entry;
 }
 
@@ -257,8 +262,11 @@ export async function cacheCloudRomLocally(
   };
 
   await idbPut('roms', entry);
-  await idbPut('rom_blobs', { id: entry.id, buffer });
-  void writeRomToOpfsCache(entry.romHash, buffer);
+  // Store ROM binary once: OPFS first, fall back to IndexedDB rom_blobs only when OPFS is unavailable
+  const storedInOpfs = await writeRomToOpfsCache(entry.romHash, buffer);
+  if (!storedInOpfs) {
+    await idbPut('rom_blobs', { id: entry.id, buffer });
+  }
   return entry;
 }
 
@@ -687,6 +695,7 @@ export async function commitSaveSlotWithStatus(params: {
   saveType: 'sram' | 'state' | 'autosave';
   payloadBase64: string;
   byteSize: number;
+  coreName?: string;
   thumbnailDataUrl?: string;
   skipIfUnchanged?: boolean;
 }): Promise<{ record: SaveSlotRecord; syncError?: string }> {
@@ -744,6 +753,7 @@ export async function commitSaveSlotWithStatus(params: {
     byteSize: params.byteSize,
     checksum,
     deviceLabel: detectDeviceLabel(),
+    ...(params.coreName ? { coreName: params.coreName } : {}),
     thumbnailDataUrl: params.thumbnailDataUrl,
     updatedAt: now,
     syncStatus: 'local',
@@ -789,6 +799,7 @@ export async function commitSaveSlot(params: {
   saveType: 'sram' | 'state' | 'autosave';
   payloadBase64: string;
   byteSize: number;
+  coreName?: string;
   thumbnailDataUrl?: string;
   skipIfUnchanged?: boolean;
 }): Promise<SaveSlotRecord> {

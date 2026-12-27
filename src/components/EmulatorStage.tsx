@@ -56,6 +56,7 @@ import {
   useTouchLayoutState,
 } from '@alawiemux/ui';
 import { USER_CLOUD_ROM_QUOTA_BYTES, type CloudRomTransferProgress } from '../lib/cloudRomChunker';
+import { getBiosStatusForSystem, mountAllStoredBios, type StoredBiosRecord } from '../lib/biosVault';
 import {
   formatByteSize,
   getPerformancePresetConfig,
@@ -308,6 +309,10 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const [aspectMode, setAspectMode] = useState<AspectMode>('native');
   const [resolutionScale, setResolutionScale] = useState<1 | 2>(1);
   const [watermarkMode, setWatermarkMode] = useState<WatermarkMode>('boot-only');
+  const [storedBios, setStoredBios] = useState<StoredBiosRecord[]>([]);
+  const isComputerSystem = ['dos', 'c64', 'c128', 'amiga', 'msx', 'zxspectrum'].includes(rom.systemId);
+  const isOpticalSystem = ['psx', 'saturn', 'segacd', '3do', 'pcfx', 'amiga'].includes(rom.systemId);
+  const [keyboardCapture, setKeyboardCapture] = useState<boolean>(isComputerSystem);
   const [activePort, setActivePort] = useState<ControllerPortNumber>(1);
   const [showCanvasHud, setShowCanvasHud] = useState(true);
   const [openPopover, setOpenPopover] = useState<CanvasPopover>(null);
@@ -442,6 +447,11 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     }, 3400);
   }, []);
   const touchState = useTouchLayoutState(flashStatus);
+
+  const biosStatus = useMemo(
+    () => getBiosStatusForSystem(rom.systemId, storedBios),
+    [rom.systemId, storedBios]
+  );
 
   const activeCheatCount = useMemo(() => cheats.filter((c) => c.enabled).length, [cheats]);
 
@@ -733,6 +743,10 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         await engine.mount(mountCanvas, libretroHostRef.current);
         if (cancelled) return;
 
+        // Auto-mount all user-uploaded BIOS/firmware files before booting the cartridge
+        const mountedBios = await mountAllStoredBios(engine);
+        if (!cancelled) setStoredBios(mountedBios);
+
         const targetSystemId = (sys.alawiCoreSystemId ?? undefined) as AlawiSystemId | undefined;
         const mountedFingerprint = await engine.loadCartridge(
           {
@@ -742,21 +756,26 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           },
           {
             initialSram: initialSramBytes,
-            ...(targetSystemId ? { fallbackSystemId: targetSystemId } : {}),
+            ...(targetSystemId
+              ? { systemIdOverride: targetSystemId, fallbackSystemId: targetSystemId }
+              : {}),
           }
         );
         if (cancelled) return;
 
         touchState.loadForSystem(mountedFingerprint.systemId);
-        const mappedAppSysId = (
-          mountedFingerprint.systemId === 'ps1'
-            ? 'psx'
-            : mountedFingerprint.systemId === 'genesis'
-              ? 'md'
-              : mountedFingerprint.systemId
-        ) as SystemId;
-        if (mappedAppSysId in CONSOLE_SYSTEMS && mappedAppSysId !== currentRom.systemId) {
-          void updateRomSystemId(currentRom.id, mappedAppSysId);
+        // Never silently overwrite the user's chosen systemId when they already selected one
+        if (!targetSystemId) {
+          const mappedAppSysId = (
+            mountedFingerprint.systemId === 'ps1'
+              ? 'psx'
+              : mountedFingerprint.systemId === 'genesis'
+                ? 'md'
+                : mountedFingerprint.systemId
+          ) as SystemId;
+          if (mappedAppSysId in CONSOLE_SYSTEMS && mappedAppSysId !== currentRom.systemId) {
+            void updateRomSystemId(currentRom.id, mappedAppSysId);
+          }
         }
 
         setCoreReady(true);
@@ -2573,15 +2592,20 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           onPointerDown={() => setMobileHudVisible(true)}
           className={`flex-1 min-w-0 min-h-0 flex flex-col items-center relative bg-[#08090B] overflow-hidden ${
             isTouchDevice && isPortrait
-              ? 'justify-start pt-[calc(3.25rem+env(safe-area-inset-top))]'
+              ? 'justify-start'
               : 'justify-center'
           }`}
           style={{
+            paddingTop: 'max(env(safe-area-inset-top), 0px)',
             paddingLeft: 'env(safe-area-inset-left)',
             paddingRight: 'env(safe-area-inset-right)',
             paddingBottom: isTouchDevice && isPortrait ? 'env(safe-area-inset-bottom)' : undefined,
           }}
         >
+          {/* Spacer on mobile portrait so game screen never clips behind floating top HUD / notch */}
+          {isTouchDevice && isPortrait && (
+            <div className="h-14 w-full shrink-0" aria-hidden="true" />
+          )}
           {/* Static Subtle Console Glow behind viewport (zero GPU readback) */}
           {performancePreset !== 'low-end' && coreReady && (
             <div
@@ -2596,9 +2620,10 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
 
           {/* Mobile Delta-Style Floating Safe-Area HUD */}
           <div
-            className={`md:hidden fixed top-0 inset-x-0 z-30 pt-safe px-3 pointer-events-none flex items-center justify-between transition-opacity duration-200 ${
-              mobileHudVisible || !coreReady ? 'opacity-100' : 'opacity-0'
+            className={`md:hidden fixed top-0 inset-x-0 z-30 px-3 pointer-events-none flex items-center justify-between transition-all duration-200 ${
+              mobileHudVisible || !coreReady ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2'
             }`}
+            style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
           >
             <div className="pointer-events-auto mt-2 flex items-center gap-1.5 liquid-glass rounded-full px-2 py-1">
               <button
@@ -2722,6 +2747,28 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
             ) : (
               <div
                 style={stageBoxStyle}
+                onPointerDown={(e) => {
+                  if (!sys.dualScreen || !coreReady) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) return;
+                  const normX = (e.clientX - rect.left) / rect.width;
+                  const normY = (e.clientY - rect.top) / rect.height;
+                  engine.syncTouchInput(true, normX, normY);
+                }}
+                onPointerMove={(e) => {
+                  if (!sys.dualScreen || !coreReady || e.buttons === 0) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) return;
+                  const normX = (e.clientX - rect.left) / rect.width;
+                  const normY = (e.clientY - rect.top) / rect.height;
+                  engine.syncTouchInput(true, normX, normY);
+                }}
+                onPointerUp={() => {
+                  if (sys.dualScreen) engine.syncTouchInput(false, 0, 0);
+                }}
+                onPointerCancel={() => {
+                  if (sys.dualScreen) engine.syncTouchInput(false, 0, 0);
+                }}
                 className={`relative overflow-hidden bg-black transition-transform duration-300 shadow-[0_24px_64px_rgba(0,0,0,0.85)] ${
                   isTouchDevice ? 'rounded-lg' : 'rounded-xl border border-[var(--border-specular)]'
                 } ${activeCrowdEffect === 'flip-screen' ? 'rotate-180' : ''} ${
@@ -2949,10 +2996,88 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-[11px]">
-                        <span className="text-[#A1A1AA]">BIOS / HLE Status</span>
-                        <span className="text-[#22C55E]">Auto / HLE Active</span>
+                      <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-[11px] gap-2">
+                        <span className="text-[#A1A1AA]">BIOS / Firmware</span>
+                        <span
+                          className={
+                            biosStatus.status === 'required-missing'
+                              ? 'text-[#F59E0B] font-semibold'
+                              : 'text-[#22C55E] font-medium'
+                          }
+                        >
+                          {biosStatus.label}
+                        </span>
                       </div>
+
+                      {biosStatus.status === 'required-missing' && onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => void handleExitWithAutoSave('/settings')}
+                          className="w-full py-1.5 px-3 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B] text-[11px] font-semibold cursor-pointer"
+                        >
+                          Upload BIOS in Settings
+                        </button>
+                      )}
+
+                      {isOpticalSystem && (
+                        <div className="space-y-1.5 pt-2 border-t border-[var(--border-hairline)]">
+                          <span className="text-[11px] text-[#A1A1AA]">Multi-Disc Tray</span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                engine.toggleDiscTray();
+                                flashStatus('Toggled disc tray.');
+                              }}
+                              className="py-1.5 px-2 rounded-lg text-[11px] bg-[#181A20] border border-[var(--border-hairline)] hover:border-[#F97316] cursor-pointer"
+                            >
+                              Eject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                engine.prevDisc();
+                                flashStatus('Switched to previous disc.');
+                              }}
+                              className="py-1.5 px-2 rounded-lg text-[11px] bg-[#181A20] border border-[var(--border-hairline)] hover:border-[#F97316] cursor-pointer"
+                            >
+                              Prev
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                engine.nextDisc();
+                                flashStatus('Switched to next disc.');
+                              }}
+                              className="py-1.5 px-2 rounded-lg text-[11px] bg-[#181A20] border border-[var(--border-hairline)] hover:border-[#F97316] cursor-pointer"
+                            >
+                              Next
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isComputerSystem && (
+                        <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-[11px]">
+                          <span className="text-[#A1A1AA]">Keyboard Capture</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !keyboardCapture;
+                              setKeyboardCapture(next);
+                              engine.setKeyboardPassthrough(next);
+                              flashStatus(next ? 'Keyboard passthrough ON.' : 'Keyboard passthrough OFF.');
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                              keyboardCapture
+                                ? 'bg-[#22C55E] text-[#08090B]'
+                                : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA]'
+                            }`}
+                          >
+                            {keyboardCapture ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <button

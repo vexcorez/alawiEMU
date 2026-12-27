@@ -23,6 +23,7 @@
     min-height: 100dvh;
     overscroll-behavior-y: none;
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
@@ -47,8 +48,34 @@
   outline-offset: 2px;
 }
 
-/* Safe area padding for iOS/Android standalone PWA */
+/* Safe area padding & fixed status-bar scrim for iOS/Android standalone PWA */
+.pwa-status-scrim {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top);
+  z-index: 60;
+  pointer-events: none;
+  background: rgba(246, 246, 244, 0.88);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+
+.dark .pwa-status-scrim,
+.pwa-status-scrim-dark {
+  background: rgba(8, 9, 11, 0.88);
+}
+
 .pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+.pt-safe-header {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.pt-safe-stage {
   padding-top: env(safe-area-inset-top);
 }
 

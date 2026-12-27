@@ -1,4 +1,7 @@
-import { extractRomArchiveFromZip } from '../../vendor/alawiemux/packages/vfs/src/zip-rom-extractor';
+import {
+  detectZipArchiveSystem,
+  extractRomArchiveFromZip,
+} from '../../vendor/alawiemux/packages/vfs/src/zip-rom-extractor';
 import { computeFastChecksum, detectRomSystem } from '../lib/emulatorLogic';
 import { cleanNoIntroTitle } from '../lib/romSanitizer';
 
@@ -80,20 +83,31 @@ self.onmessage = async (event: MessageEvent<RomWorkerRequest>) => {
       const initialHeaderLen = Math.min(msg.buffer.byteLength, 0x9600);
       let headerSlice: Uint8Array = new Uint8Array(msg.buffer, 0, initialHeaderLen);
 
+      let zipSystemHint: ReturnType<typeof detectZipArchiveSystem> = null;
       if (msg.filename.toLowerCase().endsWith('.zip')) {
         try {
-          const archive = await extractRomArchiveFromZip(new Uint8Array(msg.buffer));
+          const zipView = new Uint8Array(msg.buffer);
+          const archive = await extractRomArchiveFromZip(zipView);
           if (archive !== null) {
             detectFilename = archive.primary.fileName;
             const extractedLen = Math.min(archive.primary.bytes.byteLength, 0x9600);
             headerSlice = archive.primary.bytes.subarray(0, extractedLen);
+          } else {
+            zipSystemHint = detectZipArchiveSystem(zipView);
           }
         } catch {
           // Keep original filename & slice if ZIP inspection fails
         }
       }
 
-      const detected = detectRomSystem(detectFilename, headerSlice);
+      const detected = zipSystemHint
+        ? {
+            systemId: zipSystemHint,
+            detectedTitle: cleanNoIntroTitle(msg.filename),
+            headerValid: true,
+            regionHint: zipSystemHint === 'dos' ? 'MS-DOS' : 'Arcade',
+          }
+        : detectRomSystem(detectFilename, headerSlice);
 
       self.postMessage({
         type: 'progress',
@@ -104,10 +118,24 @@ self.onmessage = async (event: MessageEvent<RomWorkerRequest>) => {
 
       let romHash: string;
       try {
-        // Hash up to 2MB for fast deterministic fingerprinting on large disc images
-        const sampleLen = Math.min(msg.buffer.byteLength, 2 * 1024 * 1024);
-        const sampleSlice = new Uint8Array(msg.buffer, 0, sampleLen);
-        romHash = await sha256Hex(sampleSlice, 16);
+        // Unified fingerprint: full SHA-256 for <=16MB, head+mid+tail+size for large discs (>16MB)
+        const FAST_THRESHOLD = 16 * 1024 * 1024;
+        if (msg.buffer.byteLength > FAST_THRESHOLD) {
+          const s = 65_536;
+          const head = new Uint8Array(msg.buffer, 0, s);
+          const midOff = Math.max(0, Math.floor(msg.buffer.byteLength / 2) - Math.floor(s / 2));
+          const mid = new Uint8Array(msg.buffer, midOff, s);
+          const tail = new Uint8Array(msg.buffer, msg.buffer.byteLength - s, s);
+          const tag = new TextEncoder().encode(`alawi-fast-v1:${msg.buffer.byteLength}:`);
+          const combined = new Uint8Array(tag.byteLength + s * 3);
+          combined.set(tag, 0);
+          combined.set(head, tag.byteLength);
+          combined.set(mid, tag.byteLength + s);
+          combined.set(tail, tag.byteLength + s * 2);
+          romHash = await sha256Hex(combined, 16);
+        } else {
+          romHash = await sha256Hex(new Uint8Array(msg.buffer), 16);
+        }
       } catch {
         romHash = computeFastChecksum(headerSlice) + msg.fileSize.toString(16);
       }

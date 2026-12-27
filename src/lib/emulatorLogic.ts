@@ -27,6 +27,7 @@ export interface SaveSlotRecord {
   byteSize: number;
   checksum: string;
   deviceLabel: string;
+  coreName?: string;
   thumbnailDataUrl?: string;
   updatedAt: string;
   syncStatus: 'local' | 'synced' | 'syncing' | 'error';
@@ -291,7 +292,130 @@ export function detectRomSystem(filename: string, headerBytes?: Uint8Array): Rom
       };
     }
 
-    // ISO9660 Primary Volume Descriptor (CD001 at 0x8001, 0x9319, or 0x9311) -> PSP GAME vs PS1
+    // Atari 7800 ("ATARI7800" at 0x01)
+    if (headerBytes.length >= 10 && readAscii(headerBytes, 1, 9) === 'ATARI7800') {
+      return {
+        systemId: 'a7800',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: 'Atari 7800',
+      };
+    }
+
+    // Neo Geo .neo header ("NEO\x01" at 0x00)
+    if (
+      headerBytes[0] === 0x4e &&
+      headerBytes[1] === 0x45 &&
+      headerBytes[2] === 0x4f &&
+      headerBytes[3] === 0x01
+    ) {
+      return {
+        systemId: 'arcade_neogeo',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: 'Neo Geo',
+      };
+    }
+
+    // DOS MZ executable header ("MZ" with .exe/.com extension)
+    if (
+      headerBytes[0] === 0x4d &&
+      headerBytes[1] === 0x5a &&
+      (ext === '.exe' || ext === '.com')
+    ) {
+      return {
+        systemId: 'dos',
+        detectedTitle: fallbackTitle,
+        headerValid: true,
+        regionHint: 'MS-DOS',
+      };
+    }
+
+    // Sega CD boot sector signature ("SEGADISC" / "SEGABOOT" at 0x00, 0x10, or raw 2352-byte 0x18)
+    for (const scdOff of [0x00, 0x10, 0x18]) {
+      if (headerBytes.length >= scdOff + 8) {
+        const sig = readAscii(headerBytes, scdOff, 8);
+        if (sig === 'SEGADISC' || sig === 'SEGABOOT') {
+          return {
+            systemId: 'segacd',
+            detectedTitle: fallbackTitle,
+            headerValid: true,
+            regionHint: 'Sega CD',
+          };
+        }
+      }
+    }
+
+    // Sega Saturn disc header ("SEGA SEGASATURN" at 0x00, 0x10, or raw 2352-byte 0x18)
+    for (const satOff of [0x00, 0x10, 0x18]) {
+      if (headerBytes.length >= satOff + 15) {
+        const sig = readAscii(headerBytes, satOff, 15);
+        if (sig === 'SEGA SEGASATURN') {
+          const satTitle = headerBytes.length >= satOff + 0x60 + 48 ? readAscii(headerBytes, satOff + 0x60, 48) : '';
+          return {
+            systemId: 'saturn',
+            detectedTitle: satTitle.length >= 3 ? satTitle : fallbackTitle,
+            headerValid: true,
+            regionHint: 'Saturn',
+          };
+        }
+      }
+    }
+
+    // 3DO Opera filesystem signature (01 5A 5A 5A 5A 5A 01 at 0x00 or 0x10)
+    for (const tdoOff of [0x00, 0x10]) {
+      if (
+        headerBytes.length >= tdoOff + 7 &&
+        headerBytes[tdoOff] === 0x01 &&
+        headerBytes[tdoOff + 1] === 0x5a &&
+        headerBytes[tdoOff + 2] === 0x5a &&
+        headerBytes[tdoOff + 3] === 0x5a &&
+        headerBytes[tdoOff + 4] === 0x5a &&
+        headerBytes[tdoOff + 5] === 0x5a &&
+        headerBytes[tdoOff + 6] === 0x01
+      ) {
+        return {
+          systemId: '3do',
+          detectedTitle: fallbackTitle,
+          headerValid: true,
+          regionHint: '3DO',
+        };
+      }
+    }
+
+    // NEC PC-FX Hu_CD signature ("PC-FX:Hu_CD" at 0x00 or 0x10)
+    for (const pcfxOff of [0x00, 0x10]) {
+      if (headerBytes.length >= pcfxOff + 11 && readAscii(headerBytes, pcfxOff, 11) === 'PC-FX:Hu_CD') {
+        return {
+          systemId: 'pcfx',
+          detectedTitle: fallbackTitle,
+          headerValid: true,
+          regionHint: 'PC-FX',
+        };
+      }
+    }
+
+    // SNES LoROM/HiROM internal header check (with optional 512-byte SMC copier header)
+    if (ext === '.sfc' || ext === '.smc' || ext === '.fig' || ext === '.swc' || ext === '.bs') {
+      const candidates = [0x7fc0, 0xffc0, 0x81c0, 0x101c0];
+      for (const off of candidates) {
+        if (headerBytes.length >= off + 0x20) {
+          const complement = headerBytes[off + 0x1c] | (headerBytes[off + 0x1d] << 8);
+          const checksum = headerBytes[off + 0x1e] | (headerBytes[off + 0x1f] << 8);
+          if ((complement ^ checksum) === 0xffff) {
+            const snesTitle = readAscii(headerBytes, off, 21);
+            return {
+              systemId: 'snes',
+              detectedTitle: snesTitle.length >= 2 ? snesTitle : fallbackTitle,
+              headerValid: true,
+              regionHint: off >= 0x81c0 && (off === 0x81c0 || off === 0x101c0) ? 'SMC' : 'SNES',
+            };
+          }
+        }
+      }
+    }
+
+    // ISO9660 Primary Volume Descriptor (CD001 at 0x8001, 0x9319, or 0x9311) -> PSP GAME vs Sega/3DO/PS1
     for (const cdOffset of [0x8001, 0x9319, 0x9311]) {
       if (
         headerBytes.length >= cdOffset + 71 &&
@@ -303,17 +427,33 @@ export function detectRomSystem(filename: string, headerBytes?: Uint8Array): Rom
       ) {
         const systemIdent = readAscii(headerBytes, cdOffset + 7, 32);
         const volumeIdent = readAscii(headerBytes, cdOffset + 39, 32);
-        const isPsp = systemIdent.includes('PSP GAME');
+        if (systemIdent.includes('PSP GAME')) {
+          return {
+            systemId: 'psp',
+            detectedTitle: volumeIdent.length >= 3 ? volumeIdent : fallbackTitle,
+            headerValid: true,
+            regionHint: 'PSP UMD',
+          };
+        }
+        if (systemIdent.includes('SEGA') && (ext === '.iso' || ext === '.bin')) {
+          const isSat = systemIdent.includes('SATURN');
+          return {
+            systemId: isSat ? 'saturn' : 'segacd',
+            detectedTitle: volumeIdent.length >= 3 ? volumeIdent : fallbackTitle,
+            headerValid: true,
+            regionHint: isSat ? 'Saturn ISO' : 'Sega CD ISO',
+          };
+        }
         return {
-          systemId: isPsp ? 'psp' : 'psx',
+          systemId: 'psx',
           detectedTitle: volumeIdent.length >= 3 ? volumeIdent : fallbackTitle,
           headerValid: true,
-          regionHint: isPsp ? 'PSP UMD' : 'PS1 ISO',
+          regionHint: 'PS1 ISO',
         };
       }
     }
 
-    // Raw 2352-byte CD-ROM sync header (00 FF*10 00) -> PS1 disc track
+    // Raw 2352-byte CD-ROM sync header (00 FF*10 00) -> optical disc track (PS1 default)
     if (
       headerBytes.length >= 16 &&
       headerBytes[0] === 0x00 &&
@@ -332,7 +472,33 @@ export function detectRomSystem(filename: string, headerBytes?: Uint8Array): Rom
     }
   }
 
-  // 2. Fallback to extension mapping
+  // 2. Deterministic extension fallback for ambiguous archive/disc extensions
+  if (ext === '.zip' || ext === '.7z') {
+    return {
+      systemId: 'arcade_mame',
+      detectedTitle: fallbackTitle,
+      headerValid: false,
+      regionHint: 'Arcade',
+    };
+  }
+  if (ext === '.iso') {
+    return {
+      systemId: 'psx',
+      detectedTitle: fallbackTitle,
+      headerValid: false,
+      regionHint: 'Disc ISO',
+    };
+  }
+  if (ext === '.m3u') {
+    return {
+      systemId: 'psx',
+      detectedTitle: fallbackTitle,
+      headerValid: false,
+      regionHint: 'Multi-Disc',
+    };
+  }
+
+  // 3. Fallback to extension mapping
   for (const sys of Object.values(CONSOLE_SYSTEMS)) {
     if (sys.extensions.includes(ext)) {
       return {
@@ -374,20 +540,34 @@ export function validateCheatCode(format: CheatFormat, rawCode: string): CheatVa
   switch (format) {
     case 'action-replay':
     case 'gameshark': {
-      const pattern = /^[0-9A-Fa-f]{8}[\s:-]?[0-9A-Fa-f]{4,8}$/;
-      const invalidLine = lines.find((line) => !pattern.test(line));
+      // Support 8+4/8+8 hex pairs, CodeBreaker, raw ADDR:VAL, and '+'-joined RetroArch multi-line codes
+      const segmentPattern = /^[0-9A-Fa-f]{4,8}[\s:-]?[0-9A-Fa-f]{2,8}$/;
+      const invalidLine = lines.find((line) => {
+        const parts = line.split('+').map((p) => p.trim()).filter(Boolean);
+        if (parts.length === 0) return true;
+        return parts.some((part) => !segmentPattern.test(part));
+      });
       if (invalidLine) {
         return {
           valid: false,
           normalizedCode: cleaned,
-          error: 'Expected hex pairs like 0202450C 000003E7.',
+          error: 'Expected hex pairs like 0202450C 000003E7 or multi-line codes joined with +.',
         };
       }
       const normalized = lines
-        .map((line) => {
-          const hex = line.replace(/[\s:-]/g, '').toUpperCase();
-          return `${hex.slice(0, 8)} ${hex.slice(8)}`;
-        })
+        .map((line) =>
+          line
+            .split('+')
+            .map((part) => {
+              const trimmed = part.trim();
+              if (/^[0-9A-Fa-f]{8}[\s:-]?[0-9A-Fa-f]{4,8}$/.test(trimmed)) {
+                const hex = trimmed.replace(/[\s:-]/g, '').toUpperCase();
+                return `${hex.slice(0, 8)} ${hex.slice(8)}`;
+              }
+              return trimmed.replace(/[\s-]+/g, ':').toUpperCase();
+            })
+            .join('+')
+        )
         .join('\n');
       return { valid: true, normalizedCode: normalized };
     }
@@ -404,13 +584,17 @@ export function validateCheatCode(format: CheatFormat, rawCode: string): CheatVa
       return { valid: true, normalizedCode: lines.map((l) => l.replace(/\s+/g, ' ')).join('\n') };
     }
     case 'game-genie': {
-      const pattern = /^[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$|^[A-Za-z]{6,8}$/;
-      const invalidLine = lines.find((line) => !pattern.test(line));
+      // Accept SNES/Genesis XXXX-XXXX, NES 6/8-char letters (with or without hyphen), or Game Gear/GB XXX-XXX-XXX
+      const pattern = /^[0-9A-Za-z]{4}-?[0-9A-Za-z]{4}$|^[A-Za-z]{6,8}$|^[0-9A-Fa-f]{3}-[0-9A-Fa-f]{3}-[0-9A-Fa-f]{3}$/;
+      const invalidLine = lines.find((line) => {
+        const parts = line.split('+').map((p) => p.trim()).filter(Boolean);
+        return parts.length === 0 || parts.some((p) => !pattern.test(p));
+      });
       if (invalidLine) {
         return {
           valid: false,
           normalizedCode: cleaned,
-          error: 'Game Genie codes must look like 7E00-01FF or SXIOPO.',
+          error: 'Game Genie codes must look like 7E00-01FF, SXIOPO, or 00F-12A-E69.',
         };
       }
       return { valid: true, normalizedCode: lines.map((l) => l.toUpperCase()).join('\n') };

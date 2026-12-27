@@ -31,6 +31,7 @@ export class CoreSessionRouter {
   readonly ejsHost: EjsWasmHost;
   readonly preloader = new CorePreloader();
   private backend: InternalBackend = 'demo-worker';
+  private lastLiveTelemetry: RuntimeTelemetry | null = null;
   private libretroContainer: HTMLElement | null = null;
   private demoCanvas: HTMLCanvasElement | null = null;
   private activeShader: ShaderId;
@@ -51,14 +52,20 @@ export class CoreSessionRouter {
     });
     this.libretroHost = new LibretroWasmHost(vfs, {
       onTelemetry: (telemetry) => {
-        if (this.backend === 'retroarch-zip') callbacks.onTelemetry(telemetry);
+        if (this.backend === 'retroarch-zip') {
+          this.lastLiveTelemetry = telemetry;
+          callbacks.onTelemetry(telemetry);
+        }
       },
       onFrameSync: callbacks.onFrameSync,
       onError: callbacks.onError,
     });
     this.ejsHost = new EjsWasmHost(vfs, {
       onTelemetry: (telemetry) => {
-        if (this.backend === 'ejs-7z') callbacks.onTelemetry(telemetry);
+        if (this.backend === 'ejs-7z') {
+          this.lastLiveTelemetry = telemetry;
+          callbacks.onTelemetry(telemetry);
+        }
       },
       onFrameSync: callbacks.onFrameSync,
       onError: callbacks.onError,
@@ -201,7 +208,7 @@ export class CoreSessionRouter {
 
   stepFrame(): void {
     if (this.backend === 'retroarch-zip') this.libretroHost.stepFrame();
-    else if (this.backend === 'ejs-7z') this.ejsHost.pause();
+    else if (this.backend === 'ejs-7z') this.ejsHost.stepFrame();
     else this.demoHost.stepFrame();
   }
 
@@ -237,9 +244,34 @@ export class CoreSessionRouter {
       this.libretroHost.syncInputMask(mask);
     } else if (this.backend === 'ejs-7z') {
       this.ejsHost.syncInputMask(mask);
+      this.ejsHost.syncTouchInput(touchActive, touchX, touchY);
     } else {
       this.demoHost.pushInput(mask, touchActive, touchX, touchY);
     }
+  }
+
+  setAnalogAxes(lx: number, ly: number, rx: number, ry: number): void {
+    if (this.backend === 'ejs-7z') {
+      this.ejsHost.setAnalogAxes(lx, ly, rx, ry);
+    }
+  }
+
+  setKeyboardPassthrough(enabled: boolean): void {
+    if (this.backend === 'ejs-7z') {
+      this.ejsHost.setKeyboardPassthrough(enabled);
+    }
+  }
+
+  toggleDiscTray(): void {
+    if (this.backend === 'retroarch-zip') this.libretroHost.toggleDiscTray();
+  }
+
+  nextDisc(): void {
+    if (this.backend === 'retroarch-zip') this.libretroHost.nextDisc();
+  }
+
+  prevDisc(): void {
+    if (this.backend === 'retroarch-zip') this.libretroHost.prevDisc();
   }
 
   applyCheats(cheats: readonly CheatCodeEntry[]): boolean {
@@ -345,15 +377,20 @@ export class CoreSessionRouter {
   setVolume(volume: number): void {
     this.volume = volume;
     this.demoHost.audio.setVolume(volume);
+    this.libretroHost.setVolume(volume);
     this.ejsHost.setVolume(volume);
   }
 
   resize(width: number, height: number): void {
     this.demoHost.resize(width, height);
     this.libretroHost.resize(width, height);
+    this.ejsHost.resize(width, height);
   }
 
   getTelemetry(): RuntimeTelemetry {
+    if (this.backend !== 'demo-worker' && this.lastLiveTelemetry !== null) {
+      return this.lastLiveTelemetry;
+    }
     return this.demoHost.getTelemetry();
   }
 

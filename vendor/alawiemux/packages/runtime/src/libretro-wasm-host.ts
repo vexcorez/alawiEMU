@@ -61,6 +61,10 @@ const BIT_TO_RETRO_BUTTON: ReadonlyArray<readonly [number, string]> = [
   [INPUT_BIT.Y, 'y'],
   [INPUT_BIT.L, 'l'],
   [INPUT_BIT.R, 'r'],
+  [INPUT_BIT.L2, 'l2'],
+  [INPUT_BIT.R2, 'r2'],
+  [INPUT_BIT.L3, 'l3'],
+  [INPUT_BIT.R3, 'r3'],
   [INPUT_BIT.START, 'start'],
   [INPUT_BIT.SELECT, 'select'],
 ];
@@ -87,6 +91,10 @@ const KEY_INDEX_TO_RETRO_BUTTON: Readonly<Record<number, string>> = {
   9: 'x',
   10: 'l',
   11: 'r',
+  12: 'l2',
+  13: 'r2',
+  14: 'l3',
+  15: 'r3',
 };
 
 export class LibretroWasmHost {
@@ -99,7 +107,9 @@ export class LibretroWasmHost {
   private activeShader: ShaderId = 'sharp-integer';
   private deviceMemoryGb: number | null = null;
   private muted = false;
+  private volume = 0.85;
   private fastForward = false;
+  private fastForwardSpeed: FastForwardSpeed = 1;
   private running = false;
   private lastInputMask = 0;
 
@@ -169,7 +179,9 @@ export class LibretroWasmHost {
     this.activeShader = params.shader;
     this.deviceMemoryGb = params.deviceMemoryGb;
     this.muted = params.muted;
+    this.volume = params.volume;
     this.fastForward = false;
+    this.fastForwardSpeed = 1;
     this.lastInputMask = 0;
     this.telemetryLoop.reset();
 
@@ -296,6 +308,7 @@ export class LibretroWasmHost {
         throw new Error(loadFailedReason);
       }
       this.running = true;
+      this.applyAudioGain(params.muted ? 0 : params.volume);
       applyCanvasShaderStyle(this.canvas, this.activeShader);
       this.startTelemetryLoop();
       return { coreName: coreSpec.coreName };
@@ -343,11 +356,24 @@ export class LibretroWasmHost {
 
   setFastForwardSpeed(speed: FastForwardSpeed): void {
     const enabled = speed > 1;
-    if (this.fastForward === enabled) return;
+    const prevEnabled = this.fastForward;
+    this.fastForwardSpeed = speed;
     this.fastForward = enabled;
-    if (this.instance !== null) {
+    if (this.instance !== null && prevEnabled !== enabled) {
       this.instance.sendCommand('FAST_FORWARD');
     }
+  }
+
+  toggleDiscTray(): void {
+    this.instance?.sendCommand('DISK_EJECT_TOGGLE');
+  }
+
+  nextDisc(): void {
+    this.instance?.sendCommand('DISK_NEXT');
+  }
+
+  prevDisc(): void {
+    this.instance?.sendCommand('DISK_PREV');
   }
 
   reset(): void {
@@ -434,6 +460,30 @@ export class LibretroWasmHost {
     this.muted = muted;
     if (this.instance !== null) {
       this.instance.sendCommand('MUTE');
+    }
+    this.applyAudioGain(muted ? 0 : this.volume);
+  }
+
+  setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, volume));
+    this.applyAudioGain(this.muted ? 0 : this.volume);
+  }
+
+  private applyAudioGain(gainValue: number): void {
+    if (this.instance === null) return;
+    try {
+      const em = this.instance.getEmscripten() as {
+        AL?: { currentCtx?: { audioCtx?: AudioContext; gain?: GainNode } };
+      } | undefined;
+      const alCtx = em?.AL?.currentCtx;
+      if (alCtx?.gain && alCtx.audioCtx?.state !== 'closed') {
+        alCtx.gain.gain.value = Math.max(0, Math.min(1, gainValue));
+      }
+      if (gainValue > 0 && alCtx?.audioCtx?.state === 'suspended') {
+        void alCtx.audioCtx.resume().catch(() => undefined);
+      }
+    } catch {
+      // Ignore if core does not expose OpenAL gain node
     }
   }
 

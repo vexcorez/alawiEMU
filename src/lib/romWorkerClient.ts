@@ -116,16 +116,34 @@ export async function inspectRomInWorker(
       onProgress
     );
   } catch {
-    // Main-thread fallback
+    // Main-thread fallback: inspect up to 0x9600 bytes so SMS/ISO9660/Saturn/3DO headers work
     onProgress?.({ stage: 'Scanning cartridge header...', percent: 35 });
-    const headerSlice = new Uint8Array(buffer.slice(0, Math.min(buffer.byteLength, 512)));
+    const headerSlice = new Uint8Array(buffer.slice(0, Math.min(buffer.byteLength, 0x9600)));
     const detected = detectRomSystem(filename, headerSlice);
 
     onProgress?.({ stage: 'Computing SHA-256 fingerprint...', percent: 75 });
     let romHash: string;
     try {
-      const sample = buffer.byteLength > 2 * 1024 * 1024 ? buffer.slice(0, 2 * 1024 * 1024) : buffer;
-      const digest = await crypto.subtle.digest('SHA-256', sample);
+      const FAST_THRESHOLD = 16 * 1024 * 1024;
+      let sampleBytes: Uint8Array;
+      if (buffer.byteLength > FAST_THRESHOLD) {
+        const s = 65_536;
+        const head = new Uint8Array(buffer, 0, s);
+        const midOff = Math.max(0, Math.floor(buffer.byteLength / 2) - Math.floor(s / 2));
+        const mid = new Uint8Array(buffer, midOff, s);
+        const tail = new Uint8Array(buffer, buffer.byteLength - s, s);
+        const tag = new TextEncoder().encode(`alawi-fast-v1:${buffer.byteLength}:`);
+        sampleBytes = new Uint8Array(tag.byteLength + s * 3);
+        sampleBytes.set(tag, 0);
+        sampleBytes.set(head, tag.byteLength);
+        sampleBytes.set(mid, tag.byteLength + s);
+        sampleBytes.set(tail, tag.byteLength + s * 2);
+      } else {
+        sampleBytes = new Uint8Array(buffer);
+      }
+      const copy = new Uint8Array(sampleBytes.byteLength);
+      copy.set(sampleBytes);
+      const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
       romHash = Array.from(new Uint8Array(digest))
         .slice(0, 16)
         .map((b) => b.toString(16).padStart(2, '0'))

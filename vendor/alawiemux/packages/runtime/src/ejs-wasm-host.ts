@@ -31,6 +31,15 @@ import {
 } from './ejs-runtime-bridge';
 import type { LibretroHostCallbacks, LibretroLaunchParams } from './libretro-wasm-host';
 
+const COMPUTER_KEYBOARD_SYSTEMS = new Set<SystemId>([
+  'dos',
+  'c64',
+  'c128',
+  'amiga',
+  'msx',
+  'zxspectrum',
+]);
+
 export class EjsWasmHost {
   private readonly vfs: VirtualFileSystem;
   private readonly callbacks: LibretroHostCallbacks;
@@ -47,6 +56,9 @@ export class EjsWasmHost {
   private muted = false;
   private volume = 0.85;
   private lastInputMask = 0;
+  private lastTouchActive = false;
+  private lastAnalog = { lx: 0, ly: 0, rx: 0, ry: 0 };
+  private keyboardEnabled = false;
   private blobUrls: string[] = [];
 
   constructor(vfs: VirtualFileSystem, callbacks: LibretroHostCallbacks) {
@@ -258,7 +270,9 @@ export class EjsWasmHost {
         );
       }
 
-      fn.setKeyboardEnabled(0);
+      const isComputer = COMPUTER_KEYBOARD_SYSTEMS.has(params.systemId);
+      this.keyboardEnabled = isComputer;
+      fn.setKeyboardEnabled(isComputer ? 1 : 0);
 
       if (params.initialSram !== null && params.initialSram.byteLength > 0) {
         const savePath = fn.getSaveFilePath();
@@ -297,6 +311,96 @@ export class EjsWasmHost {
     this.fn.toggleMainLoop(0);
     this.running = false;
     this.telemetryLoop.stop();
+  }
+
+  stepFrame(): void {
+    if (this.fn === null) return;
+    const fn = this.fn;
+    fn.toggleMainLoop(1);
+    this.running = false;
+    this.telemetryLoop.stop();
+    window.setTimeout(() => {
+      if (this.fn === fn && !this.running) {
+        fn.toggleMainLoop(0);
+        this.telemetryLoop.frameCount += 1;
+        this.emitTelemetrySnapshot();
+      }
+    }, 18);
+  }
+
+  setKeyboardPassthrough(enabled: boolean): void {
+    this.keyboardEnabled = enabled;
+    this.fn?.setKeyboardEnabled(enabled ? 1 : 0);
+  }
+
+  isKeyboardPassthroughEnabled(): boolean {
+    return this.keyboardEnabled;
+  }
+
+  setAnalogAxes(lx: number, ly: number, rx: number, ry: number): void {
+    if (this.fn === null) return;
+    const toInt16 = (v: number) => Math.max(-0x7fff, Math.min(0x7fff, Math.round(v * 0x7fff)));
+    const qlx = Math.round(lx * 100) / 100;
+    const qly = Math.round(ly * 100) / 100;
+    const qrx = Math.round(rx * 100) / 100;
+    const qry = Math.round(ry * 100) / 100;
+    if (
+      qlx === this.lastAnalog.lx &&
+      qly === this.lastAnalog.ly &&
+      qrx === this.lastAnalog.rx &&
+      qry === this.lastAnalog.ry
+    ) {
+      return;
+    }
+    this.lastAnalog = { lx: qlx, ly: qly, rx: qrx, ry: qry };
+    // RetroPad / EmulatorJS analog indices: 16=+LX, 17=-LX, 18=+LY, 19=-LY, 20=+RX, 21=-RX, 22=+RY, 23=-RY
+    this.fn.simulateInput(0, 16, qlx > 0 ? toInt16(qlx) : 0);
+    this.fn.simulateInput(0, 17, qlx < 0 ? toInt16(-qlx) : 0);
+    this.fn.simulateInput(0, 18, qly > 0 ? toInt16(qly) : 0);
+    this.fn.simulateInput(0, 19, qly < 0 ? toInt16(-qly) : 0);
+    this.fn.simulateInput(0, 20, qrx > 0 ? toInt16(qrx) : 0);
+    this.fn.simulateInput(0, 21, qrx < 0 ? toInt16(-qrx) : 0);
+    this.fn.simulateInput(0, 22, qry > 0 ? toInt16(qry) : 0);
+    this.fn.simulateInput(0, 23, qry < 0 ? toInt16(-qry) : 0);
+  }
+
+  syncTouchInput(active: boolean, normX: number, normY: number): void {
+    const canvas = this.canvas;
+    if (!canvas) return;
+    if (!active && !this.lastTouchActive) return;
+    const rect = canvas.getBoundingClientRect();
+    const clientX = rect.left + Math.max(0, Math.min(1, normX)) * rect.width;
+    const clientY = rect.top + Math.max(0, Math.min(1, normY)) * rect.height;
+    const eventType = !active
+      ? 'mouseup'
+      : this.lastTouchActive
+        ? 'mousemove'
+        : 'mousedown';
+    try {
+      canvas.dispatchEvent(
+        new MouseEvent(eventType, {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+          button: 0,
+          buttons: active ? 1 : 0,
+        })
+      );
+    } catch {
+      // Ignore synthetic event rejection
+    }
+    this.lastTouchActive = active;
+  }
+
+  resize(width: number, height: number): void {
+    if (!this.canvas || width <= 0 || height <= 0) return;
+    this.canvas.style.width = `${width}px`;
+    this.canvas.style.height = `${height}px`;
+    if (this.canvas.style.maxWidth !== '100%') {
+      this.canvas.style.maxWidth = '100%';
+      this.canvas.style.maxHeight = '100%';
+    }
   }
 
   reset(): void {

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { ArrowRight, FolderOpen, HardDriveUpload, Play, UserPlus } from 'lucide-react';
 import type { PerformancePreset } from '../lib/emulatorLogic';
 import type { RomEntry } from '../lib/localDb';
@@ -12,7 +13,14 @@ import { cleanNoIntroTitle } from '../lib/romSanitizer';
 import { formatDurationCompact } from '../lib/statsLogic';
 import { CONSOLE_SYSTEMS, SYSTEM_LIST, VENDOR_ORDER, type ConsoleVendor, type SystemId } from '../lib/systems';
 import { DinoSprite } from './DinoSprite';
-import { TactileButton } from './MotionPrimitives';
+import {
+  BouncyCard,
+  RevealBlock,
+  SPRING_BOUNCY,
+  StaggerContainer,
+  StaggerItem,
+  TactileButton,
+} from './MotionPrimitives';
 import { AnimatedContent } from './reactbits';
 
 const BRAND_ICON_SRC = '/assets/aistudio/Gemini_Generated_Image_tgqduztgqduztgqd__1__37be840f.png';
@@ -159,38 +167,37 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </div>
 
           {recentRoms.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <StaggerContainer className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {recentRoms.map((rom) => {
                 const sys = CONSOLE_SYSTEMS[rom.systemId];
                 const title = cleanNoIntroTitle(rom.title);
                 return (
-                  <div
-                    key={rom.id}
-                    className="bento-tile p-4 flex items-center justify-between gap-4 hover:border-[#F97316]/60 transition-colors"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#F97316]">
-                        {sys?.shortName ?? rom.systemId.toUpperCase()}
-                      </span>
-                      <div className="font-display font-bold text-sm text-[#141518] dark:text-[#F4F4F5] truncate">
-                        {title}
+                  <StaggerItem key={rom.id}>
+                    <BouncyCard className="bento-tile p-4 flex items-center justify-between gap-4 hover:border-[#F97316]/60 transition-colors">
+                      <div className="min-w-0 space-y-1">
+                        <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#F97316]">
+                          {sys?.shortName ?? rom.systemId.toUpperCase()}
+                        </span>
+                        <div className="font-display font-bold text-sm text-[#141518] dark:text-[#F4F4F5] truncate">
+                          {title}
+                        </div>
+                        <div className="text-xs text-neutral-500">
+                          Played {formatDurationCompact(rom.playTimeSeconds)}
+                        </div>
                       </div>
-                      <div className="text-xs text-neutral-500">
-                        Played {formatDurationCompact(rom.playTimeSeconds)}
-                      </div>
-                    </div>
-                    <TactileButton
-                      type="button"
-                      onClick={() => onLaunchRom?.(rom)}
-                      className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#08090B] text-xs font-bold cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Play</span>
-                    </TactileButton>
-                  </div>
+                      <TactileButton
+                        type="button"
+                        onClick={() => onLaunchRom?.(rom)}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#08090B] text-xs font-bold cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Play</span>
+                      </TactileButton>
+                    </BouncyCard>
+                  </StaggerItem>
                 );
               })}
-            </div>
+            </StaggerContainer>
           ) : (
             <div className="bento-tile p-8 text-center space-y-4">
               <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-md mx-auto">
@@ -219,26 +226,30 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </section>
 
         {/* Compact Quick Access Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <StaggerContainer className="grid grid-cols-2 sm:grid-cols-4 gap-3" delayChildren={0.08}>
           {[
             { label: 'Save Vault', sub: `${savesCount} saves`, path: '/saves' },
             { label: 'Party Room', sub: 'Play with friends', path: '/party' },
             { label: compName, sub: 'Customize your dino', path: '/companion' },
             { label: 'Settings', sub: 'Account & speed', path: '/settings' },
           ].map((tile) => (
-            <button
-              key={tile.path}
-              type="button"
-              onClick={() => onNavigate(tile.path)}
-              className="bento-tile p-4 text-left hover:border-[#F97316]/60 transition-colors cursor-pointer"
-            >
-              <div className="font-display font-bold text-sm text-[#141518] dark:text-[#F4F4F5]">
-                {tile.label}
-              </div>
-              <div className="mt-0.5 text-xs text-neutral-500">{tile.sub}</div>
-            </button>
+            <StaggerItem key={tile.path}>
+              <motion.button
+                whileHover={{ y: -3, scale: 1.02 }}
+                whileTap={{ scale: 0.95 }}
+                transition={SPRING_BOUNCY}
+                type="button"
+                onClick={() => onNavigate(tile.path)}
+                className="no-lift w-full bento-tile p-4 text-left hover:border-[#F97316]/60 transition-colors cursor-pointer"
+              >
+                <div className="font-display font-bold text-sm text-[#141518] dark:text-[#F4F4F5]">
+                  {tile.label}
+                </div>
+                <div className="mt-0.5 text-xs text-neutral-500">{tile.sub}</div>
+              </motion.button>
+            </StaggerItem>
           ))}
-        </div>
+        </StaggerContainer>
       </div>
     );
   }
@@ -308,18 +319,21 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </div>
 
           <div className="md:col-span-4 flex flex-col items-center text-center gap-3 p-5 rounded-2xl bg-neutral-100/70 dark:bg-[#101217] border border-neutral-200 dark:border-white/10">
-            <button
+            <motion.button
               type="button"
               onClick={pokeRex}
+              whileHover={{ scale: 1.1, rotate: -4 }}
+              whileTap={{ scale: 0.86, rotate: 6 }}
+              transition={SPRING_BOUNCY}
               aria-label="Say hi to Rex"
-              className="cursor-pointer transition-transform hover:scale-105 active:scale-95"
+              className="no-lift cursor-pointer"
             >
               <DinoSprite
                 config={companionConfig}
                 mood={rexMood}
                 size={88}
               />
-            </button>
+            </motion.button>
             <div className="space-y-1">
               <div className="font-display text-sm font-bold text-[#141518] dark:text-[#F4F4F5]">
                 Meet Rex
@@ -333,7 +347,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       </AnimatedContent>
 
       {/* Simple 3-Step Story */}
-      <section aria-label="What you can do" className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <StaggerContainer className="grid grid-cols-1 md:grid-cols-3 gap-4" delayChildren={0.08}>
         {[
           {
             step: '01',
@@ -351,17 +365,19 @@ export const LandingView: React.FC<LandingViewProps> = ({
             body: 'Start a Party Room to watch each other play, pass a controller, or track a Pokemon Soul Link together.',
           },
         ].map((card) => (
-          <div key={card.step} className="bento-tile p-6 space-y-2">
-            <span className="text-xs font-bold text-[#F97316] tabular-nums">{card.step}</span>
-            <h2 className="font-display text-lg font-bold text-[#141518] dark:text-[#F4F4F5]">
-              {card.title}
-            </h2>
-            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              {card.body}
-            </p>
-          </div>
+          <StaggerItem key={card.step}>
+            <BouncyCard className="bento-tile p-6 space-y-2 h-full">
+              <span className="text-xs font-bold text-[#F97316] tabular-nums">{card.step}</span>
+              <h2 className="font-display text-lg font-bold text-[#141518] dark:text-[#F4F4F5]">
+                {card.title}
+              </h2>
+              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                {card.body}
+              </p>
+            </BouncyCard>
+          </StaggerItem>
         ))}
-      </section>
+      </StaggerContainer>
 
       {/* Clean Console Browser Showcase (42 Systems) */}
       <section aria-label="Supported consoles" className="bento-tile p-6 sm:p-8 space-y-5">
@@ -387,37 +403,51 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {VENDOR_ORDER.map((vendor) => (
-            <button
-              key={vendor}
-              type="button"
-              onClick={() => setSelectedVendor(vendor)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                selectedVendor === vendor
-                  ? 'bg-[#F97316] text-[#08090B]'
-                  : 'bg-neutral-100 dark:bg-[#101217] text-neutral-600 dark:text-neutral-400 hover:text-white'
-              }`}
-            >
-              {vendor}
-            </button>
-          ))}
+          {VENDOR_ORDER.map((vendor) => {
+            const active = selectedVendor === vendor;
+            return (
+              <motion.button
+                key={vendor}
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_BOUNCY}
+                onClick={() => setSelectedVendor(vendor)}
+                className={`no-lift relative px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  active
+                    ? 'text-[#08090B]'
+                    : 'bg-neutral-100 dark:bg-[#101217] text-neutral-600 dark:text-neutral-400 hover:text-white'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="landing-vendor-pill"
+                    transition={SPRING_BOUNCY}
+                    className="absolute inset-0 rounded-lg bg-[#F97316] -z-10"
+                  />
+                )}
+                {vendor}
+              </motion.button>
+            );
+          })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {systemsByVendor.map((sys) => (
-            <div
-              key={sys.id}
-              className="rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-200 dark:border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2"
-            >
-              <span className="text-xs font-semibold text-[#141518] dark:text-[#F4F4F5] truncate">
-                {sys.name}
-              </span>
-              <span className="text-[11px] font-bold text-[#22C55E] shrink-0">
-                {sys.shortName}
-              </span>
-            </div>
-          ))}
-        </div>
+        <RevealBlock key={selectedVendor}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {systemsByVendor.map((sys) => (
+              <BouncyCard
+                key={sys.id}
+                className="rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-200 dark:border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2"
+              >
+                <span className="text-xs font-semibold text-[#141518] dark:text-[#F4F4F5] truncate">
+                  {sys.name}
+                </span>
+                <span className="text-[11px] font-bold text-[#22C55E] shrink-0">
+                  {sys.shortName}
+                </span>
+              </BouncyCard>
+            ))}
+          </div>
+        </RevealBlock>
       </section>
     </div>
   );

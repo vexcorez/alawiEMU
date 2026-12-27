@@ -13,10 +13,18 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   User as UserIcon,
 } from 'lucide-react';
 import { CorePreloader, listUniqueCoreArchives } from '@alawiemux/runtime';
 import type { CoreCacheSummary } from '@alawiemux/types';
+import {
+  BIOS_CATALOG,
+  deleteBiosFile,
+  listStoredBios,
+  saveBiosFile,
+  type StoredBiosRecord,
+} from '../lib/biosVault';
 import { formatByteSize, type PerformancePreset, type ShaderMode } from '../lib/emulatorLogic';
 import type {
   PlatformUser,
@@ -83,15 +91,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [cacheSummary, setCacheSummary] = useState<CoreCacheSummary>(() =>
     preloader.getSummary()
   );
+  const [storedBios, setStoredBios] = useState<StoredBiosRecord[]>([]);
+  const [biosNotice, setBiosNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = preloader.subscribe((next) => setCacheSummary(next));
     void preloader.inspectCache().catch(() => {});
+    void listStoredBios().then(setStoredBios);
     return () => {
       unsub();
       preloader.cancel();
     };
   }, [preloader]);
+
+  const handleBiosUpload = async (file: File) => {
+    setBiosNotice(null);
+    try {
+      const saved = await saveBiosFile(file);
+      const next = await listStoredBios();
+      setStoredBios(next);
+      setBiosNotice(
+        saved.verified
+          ? `Verified BIOS mounted: ${saved.filename}`
+          : `Saved BIOS: ${saved.filename} (custom / unverified checksum)`
+      );
+    } catch {
+      setBiosNotice('Could not store BIOS file in browser vault.');
+    }
+  };
+
+  const handleBiosDelete = async (filename: string) => {
+    await deleteBiosFile(filename);
+    setStoredBios(await listStoredBios());
+    setBiosNotice(`Removed ${filename} from BIOS Vault.`);
+  };
 
   const toggleConsole = (id: SystemId) => {
     setFavoriteConsoles((prev) => {
@@ -414,6 +447,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span className="text-[11px] text-neutral-500">Live Input Check</span>
           </div>
           <ControllerTester />
+        </section>
+
+        {/* BIOS & Firmware Vault */}
+        <section className="bento-tile p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#22C55E]" />
+                <h2 className="font-display text-base font-bold">BIOS &amp; Firmware Vault</h2>
+              </div>
+              <p className="text-xs text-neutral-500">
+                Upload your own console BIOS files (stored locally only, auto-mounted on boot). Required for Sega CD, 3DO, PC-FX, Amiga, Atari 5200/Lynx, ColecoVision &amp; Neo Geo.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[#08090B] text-xs font-semibold cursor-pointer shrink-0">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload BIOS</span>
+              <input
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleBiosUpload(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
+          {biosNotice && (
+            <p role="status" className="text-xs font-medium text-emerald-500">
+              {biosNotice}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+            {BIOS_CATALOG.map((entry) => {
+              const found = storedBios.find(
+                (s) => s.filename.toLowerCase() === entry.filename.toLowerCase()
+              );
+              return (
+                <div
+                  key={entry.filename}
+                  className={`px-3 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                    found
+                      ? 'border-[#22C55E]/40 bg-[#22C55E]/10'
+                      : entry.required
+                        ? 'border-amber-500/35 bg-amber-500/5'
+                        : 'border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#101217]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{entry.filename}</div>
+                    <div className="text-[10px] text-neutral-500 truncate">
+                      {entry.label} · {found ? (found.verified ? 'Verified' : 'Mounted') : entry.required ? 'Required' : 'Optional'}
+                    </div>
+                  </div>
+                  {found && (
+                    <button
+                      type="button"
+                      onClick={() => void handleBiosDelete(found.filename)}
+                      aria-label={`Remove ${found.filename}`}
+                      className="p-1.5 rounded-md text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
 
         {/* Offline WASM Core Cache Manager */}
