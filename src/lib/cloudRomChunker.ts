@@ -1,5 +1,5 @@
 export const ROM_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
-export const ROM_CHUNK_CONCURRENCY = 5;
+export const ROM_CHUNK_CONCURRENCY = 8;
 export const USER_CLOUD_ROM_QUOTA_BYTES = 250 * 1024 * 1024;
 export const BIG_ROM_THRESHOLD_BYTES = 200 * 1024 * 1024;
 export const MAX_BIG_ROM_BYTES = 700 * 1024 * 1024;

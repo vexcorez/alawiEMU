@@ -34,7 +34,7 @@ export interface DualScreenViewportRect {
   };
 }
 
-const STORAGE_PREFIX = 'alawiemux.touch-layout.v1:';
+const STORAGE_PREFIX = 'alawiemux.touch-layout.v2:';
 
 export function createDefaultTouchLayout(systemId: SystemId): SystemTouchLayout {
   return {
@@ -42,38 +42,38 @@ export function createDefaultTouchLayout(systemId: SystemId): SystemTouchLayout 
     hapticsEnabled: true,
     deadzone: 0.14,
     zones: {
-      dpad: { id: 'dpad', label: 'D-Pad', xPercent: 18, yPercent: 76, scale: 1, opacity: 0.85 },
+      dpad: { id: 'dpad', label: 'D-Pad', xPercent: 22, yPercent: 72, scale: 1.05, opacity: 0.9 },
       analog: {
         id: 'analog',
         label: 'Analog Stick',
-        xPercent: 18,
-        yPercent: 44,
+        xPercent: 22,
+        yPercent: 56,
         scale: 0.9,
-        opacity: 0.78,
+        opacity: 0.8,
       },
       'action-ab': {
         id: 'action-ab',
         label: 'A / B / X / Y',
-        xPercent: 82,
-        yPercent: 76,
-        scale: 1,
-        opacity: 0.85,
+        xPercent: 78,
+        yPercent: 72,
+        scale: 1.05,
+        opacity: 0.9,
       },
       shoulders: {
         id: 'shoulders',
         label: 'L / R',
         xPercent: 50,
-        yPercent: 12,
+        yPercent: 53,
         scale: 1,
-        opacity: 0.75,
+        opacity: 0.85,
       },
       meta: {
         id: 'meta',
         label: 'Select / Start',
         xPercent: 50,
-        yPercent: 92,
+        yPercent: 90,
         scale: 0.95,
-        opacity: 0.8,
+        opacity: 0.85,
       },
     },
   };

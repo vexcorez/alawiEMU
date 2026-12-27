@@ -58,6 +58,13 @@ import {
 import { USER_CLOUD_ROM_QUOTA_BYTES, type CloudRomTransferProgress } from '../lib/cloudRomChunker';
 import { getBiosStatusForSystem, mountAllStoredBios, type StoredBiosRecord } from '../lib/biosVault';
 import {
+  getPerGameAutoSave,
+  loadAutoSavePrefs,
+  resolveAutoSaveEnabled,
+  setPerGameAutoSave,
+  type PerGameAutoSaveMode,
+} from '../lib/autoSavePrefs';
+import {
   formatByteSize,
   getPerformancePresetConfig,
   validateCheatCode,
@@ -76,6 +83,7 @@ import {
   listCheatsForRom,
   listLocalSaveBackups,
   listSaves,
+  pruneExtraAutoSaves,
   putLocalSaveSlot,
   removeCheatRecord,
   saveCheatRecord,
@@ -313,6 +321,18 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   const isComputerSystem = ['dos', 'c64', 'c128', 'amiga', 'msx', 'zxspectrum'].includes(rom.systemId);
   const isOpticalSystem = ['psx', 'saturn', 'segacd', '3do', 'pcfx', 'amiga'].includes(rom.systemId);
   const [keyboardCapture, setKeyboardCapture] = useState<boolean>(isComputerSystem);
+  const [autoSaveMode, setAutoSaveMode] = useState<PerGameAutoSaveMode>(() =>
+    getPerGameAutoSave(rom.romHash)
+  );
+  const [gamepadTipDismissed, setGamepadTipDismissed] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('alawiemu_gamepad_tip_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const destroyChainRef = useRef<Promise<void>>(Promise.resolve());
+  const bootSeqRef = useRef(0);
   const [activePort, setActivePort] = useState<ControllerPortNumber>(1);
   const [showCanvasHud, setShowCanvasHud] = useState(true);
   const [openPopover, setOpenPopover] = useState<CanvasPopover>(null);
@@ -658,20 +678,25 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     );
   }, [engine, cheats, coreReady]);
 
-  // Boot cartridge on AlawiEMUx engine
+  // Boot cartridge on AlawiEMUx engine (serialized teardown prevents cloud ROM boot loops)
+  const normalizedRomHash = rom.romHash.toLowerCase();
   useEffect(() => {
     if (!sys.alawiCoreSystemId) {
       setCoreReady(false);
       return;
     }
 
+    const mySeq = ++bootSeqRef.current;
     let cancelled = false;
+    const isStale = () => cancelled || bootSeqRef.current !== mySeq;
+
     setCoreReady(false);
     setEngineError(null);
     setIsPaused(false);
     setFastForwardSpeed(1);
     setChunkProgress(null);
     checkpointAppliedRef.current = false;
+    setAutoSaveMode(getPerGameAutoSave(normalizedRomHash));
     const currentRom = romRef.current;
 
     setBootMessage(
@@ -681,21 +706,25 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
     );
 
     const unsubError = engine.on('error', (err: EngineError) => {
-      if (!cancelled) {
+      if (!isStale()) {
         setEngineError(err.detail ? `${err.message} (${err.detail})` : err.message);
       }
     });
     const unsubState = engine.on('stateChange', ({ state }) => {
-      if (!cancelled) {
+      if (!isStale()) {
         setIsPaused(state === 'paused');
       }
     });
 
     (async () => {
       try {
+        // Wait for any previous engine.destroy() to finish so it never wipes our new mount
+        await destroyChainRef.current.catch(() => {});
+        if (isStale()) return;
+
         const [romResult, existingSaves] = await Promise.all([
           getRomBinaryWithCloudFallback(currentRom, (prog) => {
-            if (!cancelled) {
+            if (!isStale()) {
               setChunkProgress(prog);
               setBootMessage(
                 `Downloading chunk ${prog.completedChunks} of ${prog.totalChunks} (${prog.percent}%)...`
@@ -704,7 +733,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           }),
           listSaves(currentRom.romHash).catch(() => [] as SaveSlotRecord[]),
         ]);
-        if (cancelled) return;
+        if (isStale()) return;
 
         setChunkProgress(null);
         setSaves(existingSaves);
@@ -715,11 +744,6 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
               'ROM binary not found locally or in your Cloud Vault. Re-import this cartridge.'
           );
           return;
-        }
-
-        if (romResult.downloadedFromCloud) {
-          flashStatus('Cached cartridge locally in OPFS for instant future launches.');
-          onRomCachedRef.current?.();
         }
 
         const latestSram =
@@ -741,11 +765,11 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         }
 
         await engine.mount(mountCanvas, libretroHostRef.current);
-        if (cancelled) return;
+        if (isStale()) return;
 
         // Auto-mount all user-uploaded BIOS/firmware files before booting the cartridge
         const mountedBios = await mountAllStoredBios(engine);
-        if (!cancelled) setStoredBios(mountedBios);
+        if (!isStale()) setStoredBios(mountedBios);
 
         const targetSystemId = (sys.alawiCoreSystemId ?? undefined) as AlawiSystemId | undefined;
         const mountedFingerprint = await engine.loadCartridge(
@@ -761,7 +785,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
               : {}),
           }
         );
-        if (cancelled) return;
+        if (isStale()) return;
 
         touchState.loadForSystem(mountedFingerprint.systemId);
         // Never silently overwrite the user's chosen systemId when they already selected one
@@ -779,7 +803,12 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
         }
 
         setCoreReady(true);
-        if (initialSramBytes) {
+
+        // Notify parent AFTER boot completes so library refresh never interrupts mounting
+        if (romResult.downloadedFromCloud) {
+          flashStatus('Cached cartridge locally in OPFS for instant future launches.');
+          onRomCachedRef.current?.();
+        } else if (initialSramBytes) {
           flashStatus('In-game save restored automatically from Cloud Save Vault.');
         }
 
@@ -793,7 +822,7 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           }, 500);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!isStale()) {
           setChunkProgress(null);
           setEngineError(
             err instanceof Error ? err.message : 'Failed to start alawiEMU console runtime.'
@@ -806,10 +835,48 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
       cancelled = true;
       unsubError();
       unsubState();
-      void engine.destroy();
+      destroyChainRef.current = destroyChainRef.current
+        .then(() => engine.destroy())
+        .catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rom.id, rom.romHash, sys.alawiCoreSystemId, bootNonce]);
+  }, [rom.id, normalizedRomHash, sys.alawiCoreSystemId, bootNonce]);
+
+  // Rolling 10-15 min auto-save state (deletes previous auto-save so only the closest state stays)
+  useEffect(() => {
+    if (!coreReady || isPaused) return;
+    const prefs = loadAutoSavePrefs();
+    const enabled = resolveAutoSaveEnabled({ ...prefs, perGame: { ...prefs.perGame, [normalizedRomHash]: autoSaveMode } }, normalizedRomHash);
+    if (!enabled) return;
+
+    const intervalMs = prefs.intervalMinutes * 60 * 1000;
+    const timer = window.setInterval(async () => {
+      try {
+        const slotRecord = await engine.saveState(0, 'Auto-Save');
+        if (!slotRecord.payload.byteLength) return;
+        const { record } = await commitSaveSlotWithStatus({
+          rom: romRef.current,
+          slotNumber: 0,
+          slotLabel: 'Auto-Save',
+          saveType: 'autosave',
+          payloadBase64: uint8ArrayToBase64(slotRecord.payload),
+          byteSize: slotRecord.byteLength,
+          thumbnailDataUrl: slotRecord.thumbnailDataUrl,
+        });
+        await pruneExtraAutoSaves(romRef.current.romHash, record.id);
+        setLastAutoSyncAt(
+          new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        );
+        await refreshVault();
+        onSavesUpdatedRef.current();
+        flashStatus(`Auto-saved progress (${prefs.intervalMinutes}m rolling slot).`);
+      } catch {
+        // Ignore cores that do not support save states mid-frame
+      }
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [coreReady, isPaused, autoSaveMode, normalizedRomHash, engine, refreshVault, flashStatus]);
 
   // Automatic SRAM polling + exit flush
   useEffect(() => {
@@ -1716,10 +1783,13 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
   };
 
   const stageBoxStyle = useMemo<React.CSSProperties>(() => {
-    const padX = isTouchDevice ? (isPortrait ? 8 : 12) : 24;
-    const padY = isTouchDevice ? (isPortrait ? 12 : 12) : showCanvasHud ? 84 : 24;
+    const padX = isTouchDevice ? (isPortrait ? 12 : 16) : 24;
+    const padY = isTouchDevice ? (isPortrait ? 16 : 16) : showCanvasHud ? 84 : 24;
     const availW = Math.max(240, viewportBox.width - padX);
-    const availH = Math.max(180, viewportBox.height - padY);
+    // In mobile portrait, cap game viewport height to top 44% so it sits cleanly above the Delta-style deck
+    const rawAvailH = Math.max(180, viewportBox.height - padY);
+    const availH =
+      isTouchDevice && isPortrait ? Math.min(rawAvailH, Math.floor(viewportBox.height * 0.44)) : rawAvailH;
 
     if (viewportBox.width === 0 || viewportBox.height === 0) {
       const ratio = parseAspectNumeric(aspectMode, sys.nativeWidth, sys.nativeHeight);
@@ -2606,6 +2676,29 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
           {isTouchDevice && isPortrait && (
             <div className="h-14 w-full shrink-0" aria-hidden="true" />
           )}
+
+          {/* Dismissible Mobile Gamepad Recommendation Banner */}
+          {isTouchDevice && !inputs.gamepadConnected && !gamepadTipDismissed && coreReady && (
+            <div className="md:hidden z-20 mx-3 mb-2 px-3 py-1.5 rounded-full bg-[#181A20]/90 border border-white/10 text-[11px] text-[#E4E4E7] flex items-center gap-2 max-w-[92vw]">
+              <Gamepad2 className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+              <span className="truncate">Tip: Connect a Bluetooth controller for the best mobile play.</span>
+              <button
+                type="button"
+                aria-label="Dismiss controller tip"
+                onClick={() => {
+                  setGamepadTipDismissed(true);
+                  try {
+                    localStorage.setItem('alawiemu_gamepad_tip_dismissed', '1');
+                  } catch {
+                    // Ignore storage error
+                  }
+                }}
+                className="text-[#A1A1AA] hover:text-white shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* Static Subtle Console Glow behind viewport (zero GPU readback) */}
           {performancePreset !== 'low-end' && coreReady && (
             <div
@@ -2991,6 +3084,36 @@ export const EmulatorStage: React.FC<EmulatorStageProps> = ({
                               }`}
                             >
                               {w}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 pt-2 border-t border-[var(--border-hairline)]">
+                        <span className="text-[11px] text-[#A1A1AA]">Auto-Save (This Game)</span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['inherit', 'on', 'off'] as PerGameAutoSaveMode[]).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => {
+                                setAutoSaveMode(m);
+                                setPerGameAutoSave(rom.romHash, m);
+                                flashStatus(
+                                  m === 'inherit'
+                                    ? 'Auto-save follows global setting.'
+                                    : m === 'on'
+                                      ? 'Auto-save enabled for this game.'
+                                      : 'Auto-save turned off for this game.'
+                                );
+                              }}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium capitalize cursor-pointer ${
+                                autoSaveMode === m
+                                  ? 'bg-[#F97316] text-[#08090B] font-semibold'
+                                  : 'bg-[#181A20] border border-[var(--border-hairline)] text-[#A1A1AA] hover:text-white'
+                              }`}
+                            >
+                              {m === 'inherit' ? 'Global' : m}
                             </button>
                           ))}
                         </div>

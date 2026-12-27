@@ -246,9 +246,10 @@ export async function cacheCloudRomLocally(
   buffer: ArrayBuffer
 ): Promise<RomEntry> {
   const now = new Date().toISOString();
-  const existing = await getRomById(rom.id);
+  const stableId = rom.id || `rom-${rom.romHash.toLowerCase().slice(0, 12)}`;
+  const existing = await getRomById(stableId);
   const entry: RomEntry = {
-    id: rom.id || `rom-${rom.romHash.slice(0, 12)}`,
+    id: stableId,
     romHash: rom.romHash.toLowerCase(),
     title: rom.title,
     filename: rom.filename,
@@ -401,7 +402,12 @@ export async function getRomBinaryWithCloudFallback(
   // 3. Parallel 8 MB chunked download from Supabase Cloud Vault
   const remoteUser = await getCurrentSupabaseUser();
   if (remoteUser) {
-    const bucketBuf = await downloadRomFromRemoteBucket(remoteUser, rom.romHash, onProgress);
+    const bucketBuf = await downloadRomFromRemoteBucket(
+      remoteUser,
+      rom.romHash,
+      onProgress,
+      rom.fileSizeBytes
+    );
     if (bucketBuf && bucketBuf.byteLength > 0) {
       await cacheCloudRomLocally(rom, bucketBuf);
       return { buffer: bucketBuf, downloadedFromCloud: true };
@@ -716,9 +722,10 @@ export async function commitSaveSlotWithStatus(params: {
     return { record: existing };
   }
 
-  // Automatically archive previous version before replacing (skip noisy rapid auto-save duplicates)
+  // Automatically archive previous version before replacing (rolling autosaves never pile up backups)
   const existingAgeMs = existing ? Date.now() - Date.parse(existing.updatedAt) : Infinity;
   const shouldBackup =
+    params.saveType !== 'autosave' &&
     existing &&
     existing.checksum !== checksum &&
     (params.saveType === 'state' || existingAgeMs > 120_000);
@@ -815,6 +822,19 @@ export async function deleteSaveSlot(save: SaveSlotRecord): Promise<void> {
   const cloudUser = await getCurrentSupabaseUser();
   if (cloudUser) {
     await deleteCloudSave(cloudUser, save);
+  }
+}
+
+/**
+ * Deletes any older auto-save slots for a ROM except `keepId`, keeping only
+ * the single most recent rolling auto-save per game.
+ */
+export async function pruneExtraAutoSaves(romHash: string, keepId: string): Promise<void> {
+  const cleanHash = romHash.toLowerCase();
+  const locals = await listLocalSaves(cleanHash).catch(() => [] as SaveSlotRecord[]);
+  const stale = locals.filter((s) => s.saveType === 'autosave' && s.id !== keepId);
+  for (const oldSlot of stale) {
+    await deleteSaveSlot(oldSlot).catch(() => {});
   }
 }
 

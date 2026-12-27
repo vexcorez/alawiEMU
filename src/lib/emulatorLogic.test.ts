@@ -16,6 +16,7 @@ import {
   validateAndPrepareDiscImage,
 } from '../../vendor/alawiemux/packages/runtime/src/ejs-runtime-bridge';
 import { readPokemonPartyFromHeap } from '../../vendor/alawiemux/packages/plugins/soullink/src/index';
+import { DEFAULT_AUTO_SAVE_PREFS, resolveAutoSaveEnabled } from './autoSavePrefs';
 
 test('detectRomSystem identifies iNES, N64, GBA, NDS, and 3DS headers from magic bytes', () => {
   const nesHeader = new Uint8Array(32);
@@ -305,4 +306,14 @@ test('detectRomSystem recognizes expanded 42-system extensions and headers', () 
   // Multi-line '+'-joined RetroArch cheat codes & GB Game Genie format
   assert.equal(validateCheatCode('action-replay', '0202450C:03E7+02024510:03E7').valid, true);
   assert.equal(validateCheatCode('game-genie', '00F-12A-E69').valid, true);
+});
+
+test('resolveAutoSaveEnabled respects global and per-game overrides', () => {
+  const globalOn = { ...DEFAULT_AUTO_SAVE_PREFS, enabled: true, perGame: { 'abc123': 'off' as const } };
+  assert.equal(resolveAutoSaveEnabled(globalOn, 'other'), true);
+  assert.equal(resolveAutoSaveEnabled(globalOn, 'ABC123'), false);
+
+  const globalOff = { ...DEFAULT_AUTO_SAVE_PREFS, enabled: false, perGame: { 'def456': 'on' as const } };
+  assert.equal(resolveAutoSaveEnabled(globalOff, 'other'), false);
+  assert.equal(resolveAutoSaveEnabled(globalOff, 'def456'), true);
 });

@@ -1153,49 +1153,86 @@ export async function fetchRemoteRomLibrary(user: User): Promise<GameMetadataRec
 export async function downloadRomFromRemoteBucket(
   user: User,
   romHash: string,
-  onProgress?: (progress: CloudRomTransferProgress) => void
+  onProgress?: (progress: CloudRomTransferProgress) => void,
+  expectedBytes?: number
 ): Promise<ArrayBuffer | null> {
   const client = await getSupabaseClientAsync();
   if (!client) return null;
   const safeHash = romHash.toLowerCase().replace(/[^a-f0-9]/g, '');
   if (safeHash.length < 16) return null;
 
-  // Check chunked manifest first for fast parallel download
-  const manifestRes = await client.storage
-    .from('rom-binaries')
-    .download(`${user.id}/chunks/${safeHash}/manifest.json`)
-    .catch(() => ({ data: null, error: null }));
+  // Skip wasted manifest.json 404 probe when we already know the ROM fits in a single request
+  const definitelySingleFile =
+    typeof expectedBytes === 'number' && expectedBytes > 0 && expectedBytes <= ROM_CHUNK_SIZE_BYTES;
 
-  if (manifestRes?.data) {
-    try {
-      const parsed = JSON.parse(await manifestRes.data.text()) as {
-        chunkCount?: number;
-        totalBytes?: number;
-      };
-      const count = Number(parsed.chunkCount) || 0;
-      if (count > 0) {
-        let completed = 0;
-        const indices = Array.from({ length: count }, (_, i) => i);
-        onProgress?.({ phase: 'downloading', completedChunks: 0, totalChunks: count, percent: 0 });
-        const parts = await runWithConcurrency(indices, ROM_CHUNK_CONCURRENCY, async (idx) => {
-          const { data, error } = await client.storage
-            .from('rom-binaries')
-            .download(formatChunkPath(user.id, safeHash, idx));
-          if (error || !data) throw new Error('Missing ROM chunk');
-          const buf = await data.arrayBuffer();
-          completed += 1;
-          onProgress?.({
-            phase: 'downloading',
-            completedChunks: completed,
-            totalChunks: count,
-            percent: Math.round((completed / count) * 100),
+  if (!definitelySingleFile) {
+    const manifestRes = await client.storage
+      .from('rom-binaries')
+      .download(`${user.id}/chunks/${safeHash}/manifest.json`)
+      .catch(() => ({ data: null, error: null }));
+
+    if (manifestRes?.data) {
+      try {
+        const parsed = JSON.parse(await manifestRes.data.text()) as {
+          chunkCount?: number;
+          totalBytes?: number;
+        };
+        const count = Number(parsed.chunkCount) || 0;
+        if (count > 0) {
+          let completed = 0;
+          const chunkPaths = Array.from({ length: count }, (_, i) =>
+            formatChunkPath(user.id, safeHash, i)
+          );
+          onProgress?.({ phase: 'downloading', completedChunks: 0, totalChunks: count, percent: 0 });
+
+          // Batch-sign URLs once to avoid per-chunk auth overhead on multi-stream downloads
+          const signedUrlByIndex = new Map<number, string>();
+          try {
+            const signedRes = await client.storage
+              .from('rom-binaries')
+              .createSignedUrls(chunkPaths, 300);
+            if (!signedRes.error && Array.isArray(signedRes.data)) {
+              signedRes.data.forEach((entry, i) => {
+                if (entry?.signedUrl) signedUrlByIndex.set(i, entry.signedUrl);
+              });
+            }
+          } catch {
+            // Fall through to SDK .download() per chunk
+          }
+
+          const indices = Array.from({ length: count }, (_, i) => i);
+          const parts = await runWithConcurrency(indices, ROM_CHUNK_CONCURRENCY, async (idx) => {
+            const signedUrl = signedUrlByIndex.get(idx);
+            let buf: ArrayBuffer | null = null;
+            if (signedUrl) {
+              try {
+                const resp = await fetch(signedUrl);
+                if (resp.ok) buf = await resp.arrayBuffer();
+              } catch {
+                buf = null;
+              }
+            }
+            if (!buf) {
+              const { data, error } = await client.storage
+                .from('rom-binaries')
+                .download(chunkPaths[idx]!);
+              if (error || !data) throw new Error('Missing ROM chunk');
+              buf = await data.arrayBuffer();
+            }
+            completed += 1;
+            onProgress?.({
+              phase: 'downloading',
+              completedChunks: completed,
+              totalChunks: count,
+              percent: Math.round((completed / count) * 100),
+            });
+            return new Uint8Array(buf);
           });
-          return new Uint8Array(buf);
-        });
-        return assembleChunks(parts, parsed.totalBytes);
+          return assembleChunks(parts, parsed.totalBytes);
+        }
+      } catch {
+        // Fallback to single-file binary below
       }
-    } catch {
-      // Fallback to single-file binary below
     }
   }
 

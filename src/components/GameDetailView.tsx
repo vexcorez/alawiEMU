@@ -16,6 +16,11 @@ import {
   Trophy,
 } from 'lucide-react';
 import { formatByteSize, type SaveSlotRecord } from '../lib/emulatorLogic';
+import {
+  getPerGameAutoSave,
+  setPerGameAutoSave,
+  type PerGameAutoSaveMode,
+} from '../lib/autoSavePrefs';
 import { saveCheatRecord, updateRomSystemId, type RomEntry } from '../lib/localDb';
 import { generateUuid } from '../lib/supabase';
 import type {
@@ -65,6 +70,9 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
   const sys = CONSOLE_SYSTEMS[rom.systemId];
   const [customTitle, setCustomTitle] = useState(metadata?.customTitle || rom.title);
   const [selectedSystemId, setSelectedSystemId] = useState<SystemId>(rom.systemId);
+  const [autoSaveMode, setAutoSaveMode] = useState<PerGameAutoSaveMode>(() =>
+    getPerGameAutoSave(rom.romHash)
+  );
   const [status, setStatus] = useState<CompletionStatus>(metadata?.status || 'backlog');
   const [favorite, setFavorite] = useState(Boolean(metadata?.favorite));
   const [rating, setRating] = useState<number | null>(metadata?.rating ?? null);
@@ -87,6 +95,7 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
   useEffect(() => {
     setCustomTitle(metadata?.customTitle || rom.title);
     setSelectedSystemId(rom.systemId);
+    setAutoSaveMode(getPerGameAutoSave(rom.romHash));
     setStatus(metadata?.status || 'backlog');
     setFavorite(Boolean(metadata?.favorite));
     setRating(metadata?.rating ?? null);
@@ -505,6 +514,26 @@ export const GameDetailView: React.FC<GameDetailViewProps> = ({
                   ))}
                 </optgroup>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="game-autosave-override" className="block text-xs font-medium text-neutral-500 mb-1.5">
+              Auto-Save for This Game (Rolling 10–15 min slot)
+            </label>
+            <select
+              id="game-autosave-override"
+              value={autoSaveMode}
+              onChange={(e) => {
+                const next = e.target.value as PerGameAutoSaveMode;
+                setAutoSaveMode(next);
+                setPerGameAutoSave(rom.romHash, next);
+              }}
+              className="w-full px-3.5 py-2.5 min-h-[42px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-sm"
+            >
+              <option value="inherit">Follow Global Setting</option>
+              <option value="on">Always On for This Game</option>
+              <option value="off">Off for This Game</option>
             </select>
           </div>
 

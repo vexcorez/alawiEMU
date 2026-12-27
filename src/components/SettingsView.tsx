@@ -26,6 +26,11 @@ import {
   type StoredBiosRecord,
 } from '../lib/biosVault';
 import { formatByteSize, type PerformancePreset, type ShaderMode } from '../lib/emulatorLogic';
+import {
+  loadAutoSavePrefs,
+  saveAutoSavePrefs,
+  type AutoSaveIntervalMinutes,
+} from '../lib/autoSavePrefs';
 import type {
   PlatformUser,
   PrivacySettings,
@@ -76,6 +81,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [privacy, setPrivacy] = useState<PrivacySettings>(user.privacy);
   const [shader, setShader] = useState<ShaderMode>(user.preferredShader);
   const [companionEnabled, setCompanionEnabled] = useState(user.companion.enabled);
+  const [autoSavePrefs, setAutoSavePrefs] = useState(() => loadAutoSavePrefs());
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -394,6 +400,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <span>Show interactive dinosaur companion widget</span>
             </label>
+
+            <div className="pt-3 border-t border-neutral-200 dark:border-white/10 space-y-2.5">
+              <label className="flex items-center gap-2.5 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSavePrefs.enabled}
+                  onChange={(e) => {
+                    const next = saveAutoSavePrefs({ enabled: e.target.checked });
+                    setAutoSavePrefs(next);
+                  }}
+                  className="accent-[#F97316]"
+                />
+                <span>
+                  <strong className="font-medium">Rolling Auto-Save States</strong>
+                  <span className="block text-[11px] text-neutral-500">
+                    Replaces the previous auto-save every interval to keep only your latest progress.
+                  </span>
+                </span>
+              </label>
+
+              {autoSavePrefs.enabled && (
+                <div>
+                  <label htmlFor="settings-autosave-interval" className="block text-xs text-neutral-500 mb-1">
+                    Auto-Save Interval
+                  </label>
+                  <select
+                    id="settings-autosave-interval"
+                    value={autoSavePrefs.intervalMinutes}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) as AutoSaveIntervalMinutes;
+                      setAutoSavePrefs(saveAutoSavePrefs({ intervalMinutes: val }));
+                    }}
+                    className="w-full px-3 py-2 min-h-[40px] rounded-lg bg-neutral-50 dark:bg-[#101217] border border-neutral-300 dark:border-white/10 text-xs"
+                  >
+                    <option value={10}>Every 10 minutes</option>
+                    <option value={12}>Every 12 minutes</option>
+                    <option value={15}>Every 15 minutes</option>
+                  </select>
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <button

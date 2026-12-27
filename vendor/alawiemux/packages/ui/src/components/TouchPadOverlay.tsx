@@ -106,9 +106,9 @@ export function TouchPadOverlay({
   const labelFor = (bit: InputBitName, fallback: string) =>
     profile.buttons.find((b) => b.bit === bit)?.shortLabel ?? fallback;
 
-  const zoneStyle = (z: TouchZoneGeometry) => ({
-    left: `${z.xPercent}%`,
-    top: `${Math.min(z.yPercent, 82)}%`,
+  const zoneStyle = (z: TouchZoneGeometry, override?: { x?: number; y?: number }) => ({
+    left: `${override?.x ?? z.xPercent}%`,
+    top: `${Math.min(override?.y ?? z.yPercent, 92)}%`,
     opacity: z.opacity * landscapeOpacityScale,
     transform: `translate(-50%, -50%) scale(${z.scale})`,
   });
@@ -134,6 +134,14 @@ export function TouchPadOverlay({
         paddingRight: 'env(safe-area-inset-right)',
       }}
     >
+      {/* Delta-style matte handheld controller deck backdrop in portrait */}
+      {!landscape && !editing && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-[48%] inset-x-0 bottom-0 bg-gradient-to-b from-transparent via-[#0E1015]/88 to-[#08090B] border-t border-white/[0.06]"
+        />
+      )}
+
       {editing && (
         <div className="liquid-glass pointer-events-auto absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-xs text-white">
           <span>Drag controls to reposition</span>
@@ -150,8 +158,8 @@ export function TouchPadOverlay({
       {profile.showShoulders && (
         <div
           onPointerDown={(e) => beginDrag('shoulders', e)}
-          style={zoneStyle(shoulders)}
-          className={`pointer-events-auto absolute flex w-[86%] max-w-[540px] justify-between ${
+          style={zoneStyle(shoulders, landscape ? { x: 50, y: 15 } : undefined)}
+          className={`pointer-events-auto absolute flex w-[90%] max-w-[600px] justify-between ${
             editing
               ? 'cursor-move rounded-3xl border border-dashed border-[var(--emu-accent,#34D399)] p-1.5'
               : ''
@@ -161,7 +169,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.L)}
-              className="liquid-glass-pad min-h-[44px] min-w-[66px] rounded-full text-xs font-semibold text-white"
+              className="liquid-glass-pad min-h-[42px] min-w-[72px] rounded-full text-xs font-semibold text-white"
             >
               {labelFor('L', 'L')}
             </button>
@@ -169,7 +177,7 @@ export function TouchPadOverlay({
               <button
                 type="button"
                 {...bindTouchBit(INPUT_BIT.L2)}
-                className="liquid-glass-pad min-h-[40px] min-w-[52px] rounded-full text-[11px] font-semibold text-white/85"
+                className="liquid-glass-pad min-h-[38px] min-w-[54px] rounded-full text-[11px] font-semibold text-white/85"
               >
                 {labelFor('L2', 'L2')}
               </button>
@@ -180,7 +188,7 @@ export function TouchPadOverlay({
               <button
                 type="button"
                 {...bindTouchBit(INPUT_BIT.R2)}
-                className="liquid-glass-pad min-h-[40px] min-w-[52px] rounded-full text-[11px] font-semibold text-white/85"
+                className="liquid-glass-pad min-h-[38px] min-w-[54px] rounded-full text-[11px] font-semibold text-white/85"
               >
                 {labelFor('R2', 'R2')}
               </button>
@@ -188,7 +196,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.R)}
-              className="liquid-glass-pad min-h-[44px] min-w-[66px] rounded-full text-xs font-semibold text-white"
+              className="liquid-glass-pad min-h-[42px] min-w-[72px] rounded-full text-xs font-semibold text-white"
             >
               {labelFor('R', 'R')}
             </button>
@@ -198,8 +206,8 @@ export function TouchPadOverlay({
 
       <div
         onPointerDown={(e) => beginDrag('dpad', e)}
-        style={zoneStyle(dpad)}
-        className={`pointer-events-auto absolute grid grid-cols-3 gap-1.5 ${
+        style={zoneStyle(dpad, landscape ? { x: 14, y: 70 } : undefined)}
+        className={`pointer-events-auto absolute grid grid-cols-3 gap-1 ${
           editing
             ? 'cursor-move rounded-3xl border border-dashed border-[var(--emu-accent,#34D399)] p-2'
             : ''
@@ -210,7 +218,7 @@ export function TouchPadOverlay({
           type="button"
           aria-label="D-Pad Up"
           {...bindTouchBit(INPUT_BIT.UP)}
-          className="liquid-glass-pad flex min-h-[46px] min-w-[46px] items-center justify-center rounded-2xl text-xs font-semibold text-white"
+          className="liquid-glass-pad flex min-h-[52px] min-w-[52px] items-center justify-center rounded-2xl text-sm font-semibold text-white"
         >
           ▲
         </button>
@@ -219,16 +227,16 @@ export function TouchPadOverlay({
           type="button"
           aria-label="D-Pad Left"
           {...bindTouchBit(INPUT_BIT.LEFT)}
-          className="liquid-glass-pad flex min-h-[46px] min-w-[46px] items-center justify-center rounded-2xl text-xs font-semibold text-white"
+          className="liquid-glass-pad flex min-h-[52px] min-w-[52px] items-center justify-center rounded-2xl text-sm font-semibold text-white"
         >
           ◀
         </button>
-        <div className="min-h-[46px] min-w-[46px] rounded-full bg-white/6" />
+        <div className="min-h-[52px] min-w-[52px] rounded-full bg-white/6" />
         <button
           type="button"
           aria-label="D-Pad Right"
           {...bindTouchBit(INPUT_BIT.RIGHT)}
-          className="liquid-glass-pad flex min-h-[46px] min-w-[46px] items-center justify-center rounded-2xl text-xs font-semibold text-white"
+          className="liquid-glass-pad flex min-h-[52px] min-w-[52px] items-center justify-center rounded-2xl text-sm font-semibold text-white"
         >
           ▶
         </button>
@@ -237,7 +245,7 @@ export function TouchPadOverlay({
           type="button"
           aria-label="D-Pad Down"
           {...bindTouchBit(INPUT_BIT.DOWN)}
-          className="liquid-glass-pad flex min-h-[46px] min-w-[46px] items-center justify-center rounded-2xl text-xs font-semibold text-white"
+          className="liquid-glass-pad flex min-h-[52px] min-w-[52px] items-center justify-center rounded-2xl text-sm font-semibold text-white"
         >
           ▼
         </button>
@@ -246,9 +254,9 @@ export function TouchPadOverlay({
 
       <div
         onPointerDown={(e) => beginDrag('action-ab', e)}
-        style={zoneStyle(abxy)}
+        style={zoneStyle(abxy, landscape ? { x: 86, y: 70 } : undefined)}
         className={`pointer-events-auto absolute ${
-          isTwoButton ? 'flex items-center gap-3.5' : 'grid grid-cols-3 gap-1.5'
+          isTwoButton ? 'flex items-center gap-4' : 'grid grid-cols-3 gap-2'
         } ${
           editing
             ? 'cursor-move rounded-3xl border border-dashed border-[var(--emu-accent,#34D399)] p-2'
@@ -260,14 +268,14 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.B)}
-              className="liquid-glass-pad mt-4 flex h-14 w-14 items-center justify-center rounded-full text-sm font-semibold text-white"
+              className="liquid-glass-pad mt-5 flex h-16 w-16 items-center justify-center rounded-full text-base font-bold text-white"
             >
               {labelFor('B', 'B')}
             </button>
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.A)}
-              className="liquid-glass-pad -mt-4 flex h-14 w-14 items-center justify-center rounded-full border-[var(--emu-accent,#34D399)]/60 text-sm font-bold text-[var(--emu-accent,#34D399)]"
+              className="liquid-glass-pad -mt-5 flex h-16 w-16 items-center justify-center rounded-full border-[var(--emu-accent,#34D399)]/60 text-base font-bold text-[var(--emu-accent,#34D399)]"
             >
               {labelFor('A', 'A')}
             </button>
@@ -278,7 +286,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.X)}
-              className="liquid-glass-pad flex h-12 w-12 items-center justify-center rounded-full text-xs font-semibold text-white"
+              className="liquid-glass-pad flex h-14 w-14 items-center justify-center rounded-full text-sm font-semibold text-white"
             >
               {labelFor('X', 'X')}
             </button>
@@ -286,7 +294,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.Y)}
-              className="liquid-glass-pad flex h-12 w-12 items-center justify-center rounded-full text-xs font-semibold text-white"
+              className="liquid-glass-pad flex h-14 w-14 items-center justify-center rounded-full text-sm font-semibold text-white"
             >
               {labelFor('Y', 'Y')}
             </button>
@@ -294,7 +302,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.A)}
-              className="liquid-glass-pad flex h-12 w-12 items-center justify-center rounded-full border-[var(--emu-accent,#34D399)]/60 text-xs font-bold text-[var(--emu-accent,#34D399)]"
+              className="liquid-glass-pad flex h-14 w-14 items-center justify-center rounded-full border-[var(--emu-accent,#34D399)]/60 text-sm font-bold text-[var(--emu-accent,#34D399)]"
             >
               {labelFor('A', 'A')}
             </button>
@@ -302,7 +310,7 @@ export function TouchPadOverlay({
             <button
               type="button"
               {...bindTouchBit(INPUT_BIT.B)}
-              className="liquid-glass-pad flex h-12 w-12 items-center justify-center rounded-full text-xs font-semibold text-white"
+              className="liquid-glass-pad flex h-14 w-14 items-center justify-center rounded-full text-sm font-semibold text-white"
             >
               {labelFor('B', 'B')}
             </button>
@@ -315,11 +323,11 @@ export function TouchPadOverlay({
         onPointerDown={(e) => beginDrag('meta', e)}
         style={{
           left: `${meta.xPercent}%`,
-          top: `${Math.min(meta.yPercent, 78)}%`,
+          top: `${Math.min(landscape ? 90 : meta.yPercent, 93)}%`,
           opacity: meta.opacity * landscapeOpacityScale,
           transform: `translate(-50%, -50%) scale(${meta.scale})`,
         }}
-        className={`pointer-events-auto absolute flex items-center gap-2.5 ${
+        className={`pointer-events-auto absolute flex items-center gap-4 ${
           editing
             ? 'cursor-move rounded-full border border-dashed border-[var(--emu-accent,#34D399)] p-1.5'
             : ''
@@ -328,14 +336,14 @@ export function TouchPadOverlay({
         <button
           type="button"
           {...bindTouchBit(INPUT_BIT.SELECT)}
-          className="liquid-glass-pad min-h-[36px] min-w-[68px] rounded-full text-[11px] font-medium text-white/85"
+          className="liquid-glass-pad min-h-[38px] min-w-[74px] rounded-full text-[11px] font-semibold tracking-wide text-white/90"
         >
           {labelFor('SELECT', 'Select')}
         </button>
         <button
           type="button"
           {...bindTouchBit(INPUT_BIT.START)}
-          className="liquid-glass-pad min-h-[36px] min-w-[68px] rounded-full text-[11px] font-medium text-white/85"
+          className="liquid-glass-pad min-h-[38px] min-w-[74px] rounded-full text-[11px] font-semibold tracking-wide text-white/90"
         >
           {labelFor('START', 'Start')}
         </button>
